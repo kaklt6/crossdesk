@@ -378,13 +378,29 @@ int RunWindowsRemoteDisplayGuard(int argc, char** argv) {
 
   DWORD result = ERROR_SUCCESS;
   bool announced = false;
+  int invalid_ticks = 0;
   do {
-    if (!active.Read() || active.paths.size() != 1 ||
-        !active.paths[0].targetInfo.targetAvailable ||
-        !SameTarget(active.paths.front().targetInfo, selected.targetInfo)) {
-      result = ERROR_INVALID_STATE;
-      break;
+    const bool read_ok = active.Read();
+    const bool valid_topology =
+        read_ok && active.paths.size() == 1 &&
+        active.paths[0].targetInfo.targetAvailable &&
+        SameTarget(active.paths.front().targetInfo, selected.targetInfo);
+    if (!valid_topology) {
+      ++invalid_ticks;
+      if (invalid_ticks >= 15) {
+        LOG_WARN(
+            "Remote display guard: topology lost (read_ok={}, paths={}, "
+            "avail={}, same={})",
+            read_ok, active.paths.size(),
+            (!active.paths.empty() && active.paths[0].targetInfo.targetAvailable),
+            (!active.paths.empty() &&
+             SameTarget(active.paths.front().targetInfo, selected.targetInfo)));
+        result = ERROR_INVALID_STATE;
+        break;
+      }
+      continue;
     }
+    invalid_ticks = 0;
     if (!announced) {
       if (!SetEvent(ready)) {
         result = GetLastError();
@@ -635,6 +651,7 @@ bool WindowsRemoteDisplayProfile::Apply(const RemoteDisplayProfileConfig& config
   Restore();
   applied_config_ = config;
   active_ = true;
+  guard_failed_ = false;
 
   if (GetWindowsPrivacyOutputState() != PrivacyOutputState::inactive) {
     LOG_INFO("Remote display: privacy isolation active; applying DPI scale {}%",
@@ -665,10 +682,26 @@ bool WindowsRemoteDisplayProfile::Apply(const RemoteDisplayProfileConfig& config
     if (StartGuardProcess(config.width, config.height, config.dpi_scale, error)) {
       LOG_INFO("Remote display: started virtual display guard for {}x{} @ {}%",
                config.width, config.height, config.dpi_scale);
-      return true;
+      HANDLE wait_handles[] = {guard_ready_, guard_process_};
+      const DWORD wait_res = WaitForMultipleObjects(2, wait_handles, FALSE, 2000);
+      if (wait_res == WAIT_OBJECT_0) {
+        guard_ready_signaled_ = true;
+        return true;
+      }
+      if (wait_res == WAIT_OBJECT_0 + 1) {
+        DWORD code = 0;
+        GetExitCodeProcess(guard_process_, &code);
+        LOG_WARN("Remote display guard exited early (code={}); falling back to direct DPI",
+                 code);
+        StopGuardProcess();
+        guard_failed_ = true;
+      } else {
+        return true;
+      }
+    } else {
+      LOG_WARN("Remote display: virtual guard launch failed ({}), using direct DPI",
+               error);
     }
-    LOG_WARN("Remote display: virtual guard launch failed ({}), using direct DPI",
-             error);
   }
 
   ApplyDirectPhysical(config);
@@ -697,6 +730,7 @@ bool WindowsRemoteDisplayProfile::PollReady() {
 }
 
 bool WindowsRemoteDisplayProfile::Restore() {
+  guard_failed_ = false;
   if (!active_) {
     return true;
   }
