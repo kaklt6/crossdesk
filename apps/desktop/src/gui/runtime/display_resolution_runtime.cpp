@@ -161,6 +161,9 @@ void GuiRuntime::HandleDisplayResolutionChanges() {
     const bool has_matching_controller =
         auto_apply &&
         std::any_of(connected.begin(), connected.end(), [&](const std::string& id) {
+          if (managed_host_frontend_ && id.rfind("lan/", 0) != 0) {
+            return false;
+          }
           return IsAuthorizedController(id) &&
                  MatchesRemoteDisplayDeviceFilter(id, filter);
         });
@@ -172,11 +175,18 @@ void GuiRuntime::HandleDisplayResolutionChanges() {
       cfg.dpi_scale = config_center_->GetRemoteDisplayDpiScale();
       cfg.use_virtual_display = config_center_->IsRemoteDisplayUseVirtual();
       cfg.device_filter = filter;
+      if (!remote_display_profile_.Active()) {
+        LOG_INFO("Remote display: activating profile {}x{} @ {}% (virtual={}, unattended={})",
+                 cfg.width, cfg.height, cfg.dpi_scale, cfg.use_virtual_display,
+                 unattended_host_);
+      }
       remote_display_profile_.Apply(cfg);
       if (remote_display_profile_.PollReady()) {
         next_display_resolution_poll_ = 0;
       }
     } else if (remote_display_profile_.Active()) {
+      LOG_INFO("Remote display: restoring original display (unattended={})",
+               unattended_host_);
       remote_display_profile_.Restore();
       next_display_resolution_poll_ = 0;
     }

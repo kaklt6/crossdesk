@@ -249,8 +249,11 @@ int RunWindowsRemoteDisplayGuard(int argc, char** argv) {
     return ERROR_BUSY;
   }
 
+  LOG_INFO("Remote display guard: starting for {}x{} @ {}%",
+           target_width, target_height, target_dpi);
   DisplayLayoutSnapshot original;
   if (!original.Read()) {
+    LOG_ERROR("Remote display guard: failed to read original display layout");
     return ERROR_BAD_CONFIGURATION;
   }
   const auto original_dpi = QueryActiveWindowsDisplayDpi();
@@ -333,6 +336,8 @@ int RunWindowsRemoteDisplayGuard(int argc, char** argv) {
       ChooseUsbmmiddDisplayMode(source_name.viewGdiDeviceName, requested, &chosen)) {
     source.width = static_cast<UINT32>(chosen.width);
     source.height = static_cast<UINT32>(chosen.height);
+    LOG_INFO("Remote display guard: usbmmidd chose {}x{} (requested {}x{})",
+             chosen.width, chosen.height, requested.width, requested.height);
   } else {
     LOG_WARN("Remote display guard: requested {}x{} unavailable on usbmmidd, keeping {}x{}",
              requested.width, requested.height, source.width, source.height);
@@ -345,9 +350,11 @@ int RunWindowsRemoteDisplayGuard(int argc, char** argv) {
     display.Release();
     return ERROR_CANCELLED;
   }
-  if (SetDisplayConfig(1, &selected, 1, &mode,
-                       SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES) !=
-      ERROR_SUCCESS) {
+  const LONG sdc_res = SetDisplayConfig(
+      1, &selected, 1, &mode,
+      SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES);
+  if (sdc_res != ERROR_SUCCESS) {
+    LOG_ERROR("Remote display guard: SetDisplayConfig failed, error={}", sdc_res);
     display.Release();
     return ERROR_BAD_CONFIGURATION;
   }
