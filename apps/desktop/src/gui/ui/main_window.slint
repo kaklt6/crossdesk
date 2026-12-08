@@ -1016,7 +1016,8 @@ export component MainWindow inherits Window {
     in property <bool> remote-display-setting-available: false;
     in-out property <bool> remote-display-auto-apply: true;
     in property <[string]> remote-display-preset-options: [
-        "iPad Pro 11\" (2388 × 1668)",
+        "iPad Pro 11\" Full (2388 × 1580)",
+        "iPad Pro 11\" Raw (2388 × 1668)",
         "iPad Pro 12.9\" (2732 × 2048)",
         "iPad 4:3 (2048 × 1536)",
         "1920 × 1080",
@@ -1025,7 +1026,7 @@ export component MainWindow inherits Window {
     ];
     in-out property <int> remote-display-preset-index: 0;
     in-out property <string> remote-display-custom-width: "2388";
-    in-out property <string> remote-display-custom-height: "1668";
+    in-out property <string> remote-display-custom-height: "1580";
     in property <[string]> remote-display-dpi-options: [
         "Keep", "100%", "125%", "150%", "175%", "200%", "225%", "250%"
     ];
@@ -3737,7 +3738,7 @@ export component MainWindow inherits Window {
                         }
                         if root.remote-display-setting-available: SettingsGroup {
                             title: UiStrings.remote-display-title;
-                            rows: 5 + (root.remote-display-preset-index == 5 ? 1 : 0);
+                            rows: 5 + (root.remote-display-preset-index == 6 ? 1 : 0);
                             SettingsToggleRow {
                                 label: UiStrings.remote-display-auto-apply;
                                 checked <=> root.remote-display-auto-apply;
@@ -3754,7 +3755,7 @@ export component MainWindow inherits Window {
                                     enabled: root.remote-display-auto-apply;
                                 }
                             }
-                            if root.remote-display-preset-index == 5: SettingsRow {
+                            if root.remote-display-preset-index == 6: SettingsRow {
                                 label: UiStrings.remote-display-custom-size;
                                 label-reserve: 204px;
                                 enabled: root.remote-display-auto-apply;
@@ -3775,7 +3776,7 @@ export component MainWindow inherits Window {
                                     tint-opacity: 0.25;
                                     text <=> root.remote-display-custom-height;
                                     enabled: root.remote-display-auto-apply;
-                                    placeholder-text: "1668";
+                                    placeholder-text: "1580";
                                 }
                             }
                             SettingsRow {

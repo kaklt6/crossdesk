@@ -240,7 +240,7 @@ int RunWindowsRemoteDisplayGuard(int argc, char** argv) {
     return ERROR_INVALID_HANDLE;
   }
   const int target_width = std::clamp(ParseIntArg(argv[5], 2388), 640, 7680);
-  const int target_height = std::clamp(ParseIntArg(argv[6], 1668), 480, 4320);
+  const int target_height = std::clamp(ParseIntArg(argv[6], 1580), 480, 4320);
   const int target_dpi = ParseIntArg(argv[7], 150);
 
   ScopedHandle owner{

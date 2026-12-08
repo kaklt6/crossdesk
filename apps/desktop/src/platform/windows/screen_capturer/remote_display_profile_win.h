@@ -20,7 +20,7 @@ namespace crossdesk {
 struct RemoteDisplayProfileConfig {
   bool enabled = true;
   int width = 2388;
-  int height = 1668;
+  int height = 1580;
   int dpi_scale = 150;
   bool use_virtual_display = true;
   std::string device_filter;

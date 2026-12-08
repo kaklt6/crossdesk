@@ -2262,12 +2262,13 @@ void GuiApplication::ResetSettingsUi(bool gallery_window) {
     main->set_remote_display_auto_apply(config_center_->IsRemoteDisplayAutoApply());
     const int rd_w = config_center_->GetRemoteDisplayWidth();
     const int rd_h = config_center_->GetRemoteDisplayHeight();
-    int preset_idx = 5;
-    if (rd_w == 2388 && rd_h == 1668) preset_idx = 0;
-    else if (rd_w == 2732 && rd_h == 2048) preset_idx = 1;
-    else if (rd_w == 2048 && rd_h == 1536) preset_idx = 2;
-    else if (rd_w == 1920 && rd_h == 1080) preset_idx = 3;
-    else if (rd_w == 1600 && rd_h == 1200) preset_idx = 4;
+    int preset_idx = 6;
+    if (rd_w == 2388 && rd_h == 1580) preset_idx = 0;
+    else if (rd_w == 2388 && rd_h == 1668) preset_idx = 1;
+    else if (rd_w == 2732 && rd_h == 2048) preset_idx = 2;
+    else if (rd_w == 2048 && rd_h == 1536) preset_idx = 3;
+    else if (rd_w == 1920 && rd_h == 1080) preset_idx = 4;
+    else if (rd_w == 1600 && rd_h == 1200) preset_idx = 5;
     main->set_remote_display_preset_index(preset_idx);
     main->set_remote_display_custom_width(UiText(std::to_string(rd_w)));
     main->set_remote_display_custom_height(UiText(std::to_string(rd_h)));
@@ -7233,12 +7234,13 @@ bool GuiApplication::PersistSettingsFromUi(bool gallery_window) {
 #ifdef _WIN32
   {
     static constexpr std::pair<int, int> kPresets[] = {
-        {2388, 1668}, {2732, 2048}, {2048, 1536}, {1920, 1080}, {1600, 1200}};
+        {2388, 1580}, {2388, 1668}, {2732, 2048},
+        {2048, 1536}, {1920, 1080}, {1600, 1200}};
     static constexpr int kDpis[] = {0, 100, 125, 150, 175, 200, 225, 250};
     const int preset_idx = main->get_remote_display_preset_index();
     int rd_w = 2388;
-    int rd_h = 1668;
-    if (preset_idx >= 0 && preset_idx < 5) {
+    int rd_h = 1580;
+    if (preset_idx >= 0 && preset_idx < 6) {
       rd_w = kPresets[preset_idx].first;
       rd_h = kPresets[preset_idx].second;
     } else {

@@ -248,7 +248,8 @@ inline int ApplyMainWindowStrings(
   strings.set_remote_display_device_filter_hint(rd_text("留空表示对全部设备生效", "Blank = all devices"));
   {
     std::vector<slint::SharedString> presets{
-        Text("iPad Pro 11\" (2388 × 1668)"),
+        rd_text("iPad Pro 11\" 无黑边 (2388 × 1580)", "iPad Pro 11\" Full (2388 × 1580)"),
+        rd_text("iPad Pro 11\" 原生 (2388 × 1668)", "iPad Pro 11\" Raw (2388 × 1668)"),
         Text("iPad Pro 12.9\" (2732 × 2048)"),
         Text("iPad 4:3 (2048 × 1536)"),
         Text("1920 × 1080"),
