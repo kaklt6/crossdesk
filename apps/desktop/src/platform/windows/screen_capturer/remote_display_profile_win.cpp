@@ -15,6 +15,7 @@
 
 #include "../privacy/privacy_cursor_process.h"
 #include "../privacy/privacy_display_off.h"
+#include "../virtual_display/parsec_vdd_win.h"
 #include "../virtual_display/usbmmidd_virtual_display.h"
 #include "../virtual_display/virtual_display_provisioner.h"
 #include "../windows_thread_dpi.h"
@@ -177,7 +178,8 @@ bool FindPrimaryPhysicalDisplay(std::wstring& device_name, DEVMODEW& current_mod
     if (!(adapter.StateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP)) {
       continue;
     }
-    if (IsUsbmmiddAdapter(adapter.DeviceString, adapter.DeviceID)) {
+    if (IsUsbmmiddAdapter(adapter.DeviceString, adapter.DeviceID) ||
+        IsParsecVddAdapter(adapter.DeviceString, adapter.DeviceID)) {
       continue;
     }
     if ((adapter.StateFlags & DISPLAY_DEVICE_PRIMARY_DEVICE) || device_name.empty()) {
@@ -268,59 +270,117 @@ int RunWindowsRemoteDisplayGuard(int argc, char** argv) {
       GetWindowRect(FindWindowW(L"Shell_TrayWnd", nullptr), &taskbar) &&
       !IsRectEmpty(&taskbar);
 
+  ParsecVddSession parsec_vdd;
   VirtualDisplayProvisioner display;
+  std::string parsec_error;
   std::string error;
-  const auto usable_target = [](const auto& path) {
-    return path.targetInfo.targetAvailable && IsUsbmmiddDisplayTarget(path.targetInfo);
+
+  const bool already_has_parsec = std::any_of(
+      original.paths.begin(), original.paths.end(), [](const auto& path) {
+        return path.targetInfo.targetAvailable &&
+               (IsParsecVddDisplayTarget(path.targetInfo) ||
+                IsParsecVddSourceDevice(path));
+      });
+  bool using_parsec = false;
+  if (!already_has_parsec) {
+    using_parsec =
+        parsec_vdd.Start(target_width, target_height, 120, &parsec_error);
+    if (!using_parsec) {
+      LOG_INFO("Remote display guard: ParsecVDD unavailable ({}), using usbmmidd",
+               parsec_error);
+    }
+  } else {
+    using_parsec = true;
+  }
+
+  const auto usable_target = [&](const auto& path) {
+    if (!path.targetInfo.targetAvailable) {
+      return false;
+    }
+    if (using_parsec) {
+      return IsParsecVddDisplayTarget(path.targetInfo) ||
+             IsParsecVddSourceDevice(path);
+    }
+    return IsUsbmmiddDisplayTarget(path.targetInfo);
   };
-  const bool needs_display =
-      std::none_of(original.paths.begin(), original.paths.end(), usable_target);
 
   const VirtualDisplayMode requested{target_width, target_height};
-  if (needs_display) {
-    ScopedHandle finished{CreateEventW(nullptr, TRUE, FALSE, nullptr)};
-    if (!finished.value) {
-      return GetLastError();
-    }
-    std::thread cancellation([&] {
-      HANDLE handles[] = {finished.value, watched[0], watched[1]};
-      if (WaitForMultipleObjects(3, handles, FALSE, INFINITE) != WAIT_OBJECT_0) {
-        display.RequestCancel();
+  DisplayLayoutSnapshot active;
+  DISPLAYCONFIG_PATH_INFO selected{};
+
+  if (using_parsec && !already_has_parsec) {
+    const ULONGLONG parsec_deadline = GetTickCount64() + 5000;
+    do {
+      if (active.Read()) {
+        const auto target = std::find_if(active.paths.begin(), active.paths.end(),
+                                         usable_target);
+        if (target != active.paths.end()) {
+          selected = *target;
+          break;
+        }
       }
-    });
-    const bool acquired = display.Acquire(requested, &error);
-    SetEvent(finished.value);
-    cancellation.join();
-    if (!acquired) {
-      LOG_ERROR("Remote display guard: virtual display failed: {}", error);
-      return ERROR_DEVICE_NOT_AVAILABLE;
+      if (WaitForMultipleObjects(2, watched, FALSE, 100) != WAIT_TIMEOUT) {
+        parsec_vdd.Stop();
+        return ERROR_CANCELLED;
+      }
+    } while (GetTickCount64() < parsec_deadline);
+
+    if (!(selected.flags & DISPLAYCONFIG_PATH_ACTIVE)) {
+      LOG_WARN("Remote display guard: ParsecVDD target did not appear; falling back to usbmmidd");
+      parsec_vdd.Stop();
+      using_parsec = false;
+      selected = {};
     }
   }
 
-  DisplayLayoutSnapshot active;
-  DISPLAYCONFIG_PATH_INFO selected{};
-  const ULONGLONG deadline = GetTickCount64() + 5000;
-  do {
-    if (active.Read()) {
-      const auto target = std::find_if(active.paths.begin(), active.paths.end(),
-                                       usable_target);
-      if (target != active.paths.end()) {
-        selected = *target;
-        break;
+  if (!using_parsec) {
+    const bool needs_display =
+        std::none_of(original.paths.begin(), original.paths.end(), usable_target);
+    if (needs_display) {
+      ScopedHandle finished{CreateEventW(nullptr, TRUE, FALSE, nullptr)};
+      if (!finished.value) {
+        return GetLastError();
+      }
+      std::thread cancellation([&] {
+        HANDLE handles[] = {finished.value, watched[0], watched[1]};
+        if (WaitForMultipleObjects(3, handles, FALSE, INFINITE) != WAIT_OBJECT_0) {
+          display.RequestCancel();
+        }
+      });
+      const bool acquired = display.Acquire(requested, &error);
+      SetEvent(finished.value);
+      cancellation.join();
+      if (!acquired) {
+        LOG_ERROR("Remote display guard: virtual display failed: {}", error);
+        return ERROR_DEVICE_NOT_AVAILABLE;
       }
     }
-    if (WaitForMultipleObjects(2, watched, FALSE, 100) != WAIT_TIMEOUT) {
-      display.Release();
-      return ERROR_CANCELLED;
-    }
-  } while (GetTickCount64() < deadline);
+
+    const ULONGLONG deadline = GetTickCount64() + 5000;
+    do {
+      if (active.Read()) {
+        const auto target = std::find_if(active.paths.begin(), active.paths.end(),
+                                         usable_target);
+        if (target != active.paths.end()) {
+          selected = *target;
+          break;
+        }
+      }
+      if (WaitForMultipleObjects(2, watched, FALSE, 100) != WAIT_TIMEOUT) {
+        display.Release();
+        return ERROR_CANCELLED;
+      }
+    } while (GetTickCount64() < deadline);
+  }
 
   if (!(selected.flags & DISPLAYCONFIG_PATH_ACTIVE)) {
+    parsec_vdd.Stop();
     display.Release();
     return ERROR_NOT_FOUND;
   }
   const auto* current_mode = active.SourceMode(selected);
   if (!current_mode) {
+    parsec_vdd.Stop();
     display.Release();
     return ERROR_BAD_CONFIGURATION;
   }
@@ -336,17 +396,21 @@ int RunWindowsRemoteDisplayGuard(int argc, char** argv) {
       ChooseUsbmmiddDisplayMode(source_name.viewGdiDeviceName, requested, &chosen)) {
     source.width = static_cast<UINT32>(chosen.width);
     source.height = static_cast<UINT32>(chosen.height);
-    LOG_INFO("Remote display guard: usbmmidd chose {}x{} (requested {}x{})",
+    LOG_INFO("Remote display guard: {} chose {}x{} (requested {}x{})",
+             using_parsec ? "ParsecVDD" : "usbmmidd",
              chosen.width, chosen.height, requested.width, requested.height);
   } else {
-    LOG_WARN("Remote display guard: requested {}x{} unavailable on usbmmidd, keeping {}x{}",
-             requested.width, requested.height, source.width, source.height);
+    LOG_WARN("Remote display guard: requested {}x{} unavailable on {}, keeping {}x{}",
+             requested.width, requested.height,
+             using_parsec ? "ParsecVDD" : "usbmmidd",
+             source.width, source.height);
   }
   source.position = {0, 0};
   selected.sourceInfo.modeInfoIdx = 0;
   selected.targetInfo.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
 
   if (WaitForMultipleObjects(2, watched, FALSE, 0) != WAIT_TIMEOUT) {
+    parsec_vdd.Stop();
     display.Release();
     return ERROR_CANCELLED;
   }
@@ -355,9 +419,33 @@ int RunWindowsRemoteDisplayGuard(int argc, char** argv) {
       SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES);
   if (sdc_res != ERROR_SUCCESS) {
     LOG_ERROR("Remote display guard: SetDisplayConfig failed, error={}", sdc_res);
+    parsec_vdd.Stop();
     display.Release();
     return ERROR_BAD_CONFIGURATION;
   }
+
+  int applied_hz = 0;
+  for (int attempt = 0; attempt < 5; ++attempt) {
+    DisplayLayoutSnapshot settled_hz;
+    if (settled_hz.Read() && !settled_hz.paths.empty()) {
+      const auto& active_path = settled_hz.paths.front();
+      DISPLAYCONFIG_SOURCE_DEVICE_NAME settled_source{};
+      settled_source.header = {DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME,
+                               sizeof(settled_source),
+                               active_path.sourceInfo.adapterId,
+                               active_path.sourceInfo.id};
+      if (DisplayConfigGetDeviceInfo(&settled_source.header) == ERROR_SUCCESS &&
+          ApplyBestRefreshRateForResolution(
+              settled_source.viewGdiDeviceName, static_cast<int>(source.width),
+              static_cast<int>(source.height), 120, &applied_hz)) {
+        break;
+      }
+    }
+    Sleep(100);
+  }
+  LOG_INFO("Remote display guard: active {} {}x{} @ {} Hz",
+           using_parsec ? "ParsecVDD" : "usbmmidd",
+           source.width, source.height, applied_hz);
 
   // Apply system DPI scaling (e.g., 150%) on the isolated virtual source.
   if (target_dpi > 0) {
@@ -411,6 +499,7 @@ int RunWindowsRemoteDisplayGuard(int argc, char** argv) {
   } while (WaitForMultipleObjects(2, watched, FALSE, 100) == WAIT_TIMEOUT);
 
   SetEvent(watched[1]);
+  parsec_vdd.Stop();
   display.Release();
 
   bool restored = original.Apply();
