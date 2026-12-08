@@ -121,6 +121,12 @@ void GuiRuntime::RestoreHostDisplayResolutions(bool force) {
   const auto epoch = display_resolution_epoch_.load();
   const bool disconnected = epoch != handled_display_resolution_epoch_;
   handled_display_resolution_epoch_ = epoch;
+#ifdef _WIN32
+  if ((disconnected || force) && remote_display_profile_.Active()) {
+    remote_display_profile_.Restore();
+    next_display_resolution_poll_ = 0;
+  }
+#endif
   if (display_resolution_restoration_.Empty())
     return;
   const auto now = SDL_GetTicks();
@@ -145,6 +151,37 @@ void GuiRuntime::RestoreHostDisplayResolutions(bool force) {
 
 void GuiRuntime::HandleDisplayResolutionChanges() {
   RestoreHostDisplayResolutions();
+#ifdef _WIN32
+  {
+    const bool auto_apply =
+        config_center_ && config_center_->IsRemoteDisplayAutoApply();
+    const std::string filter =
+        config_center_ ? config_center_->GetRemoteDisplayDeviceFilter() : "";
+    const auto connected = ConnectedControllers();
+    const bool has_matching_controller =
+        auto_apply &&
+        std::any_of(connected.begin(), connected.end(), [&](const std::string& id) {
+          return IsAuthorizedController(id) &&
+                 MatchesRemoteDisplayDeviceFilter(id, filter);
+        });
+    if (has_matching_controller && IsCurrentSessionUserDesktopActive()) {
+      RemoteDisplayProfileConfig cfg;
+      cfg.enabled = true;
+      cfg.width = config_center_->GetRemoteDisplayWidth();
+      cfg.height = config_center_->GetRemoteDisplayHeight();
+      cfg.dpi_scale = config_center_->GetRemoteDisplayDpiScale();
+      cfg.use_virtual_display = config_center_->IsRemoteDisplayUseVirtual();
+      cfg.device_filter = filter;
+      remote_display_profile_.Apply(cfg);
+      if (remote_display_profile_.PollReady()) {
+        next_display_resolution_poll_ = 0;
+      }
+    } else if (remote_display_profile_.Active()) {
+      remote_display_profile_.Restore();
+      next_display_resolution_poll_ = 0;
+    }
+  }
+#endif
   std::vector<std::pair<std::string, InitialDisplayResolutions>> initial;
   {
     std::lock_guard lock(display_resolution_commands_mutex_);
@@ -170,6 +207,11 @@ void GuiRuntime::HandleDisplayResolutionChanges() {
     // Connected and metadata callbacks can interleave with this tick. Keep
     // early preferences pending until admission has actually been committed.
     if (!active()) continue;
+#ifdef _WIN32
+    if (remote_display_profile_.Active()) {
+      // Auto-adapted remote display profile owns the initial resolution/DPI.
+    } else
+#endif
     for (const auto &preference : startup.state.preferences) {
       RestoreHostDisplayResolutions();
       if (!active()) break;

@@ -47,6 +47,7 @@ namespace crossdesk::unlock { struct HostExchange; }
 #include "platform/windows/gui/runtime/session_microphone_defaults.h"
 #include "platform/windows/gui/runtime/vb_cable_setup.h"
 #include "platform/windows/input/locked_mouse_motion.h"
+#include "platform/windows/screen_capturer/remote_display_profile_win.h"
 #include "runtime/host_ip_policy.h"
 #include "runtime/local_host_status.h"
 #endif
@@ -407,6 +408,9 @@ class GuiRuntime : protected gui_detail::GuiState {
   uint64_t handled_display_resolution_epoch_ = 0;
   uint64_t next_display_resolution_restore_ = 0;
   DisplayResolutionRestoration display_resolution_restoration_;
+#ifdef _WIN32
+  WindowsRemoteDisplayProfile remote_display_profile_;
+#endif
   bool privacy_settings_changed_ = false;
   uint32_t last_privacy_revision_ = 0;
   uint64_t last_privacy_status_tick_ = 0;

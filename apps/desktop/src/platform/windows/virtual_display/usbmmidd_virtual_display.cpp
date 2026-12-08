@@ -793,6 +793,55 @@ bool ApplyUsbmmiddDisplayMode(VirtualDisplayMode requested,
   return true;
 }
 
+bool EnsureUsbmmiddCustomMode(VirtualDisplayMode mode, bool* registry_modified,
+                              std::string* error) {
+  if (registry_modified != nullptr) *registry_modified = false;
+  if (!ValidDisplayMode(mode)) {
+    SetError(error, "usbmmidd_invalid_custom_mode");
+    return false;
+  }
+  constexpr wchar_t kMonitorsKey[] =
+      L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\WUDF\\Services\\usbmmIdd\\Parameters\\Monitors";
+  HKEY key = nullptr;
+  const LONG open = RegCreateKeyExW(
+      HKEY_LOCAL_MACHINE, kMonitorsKey, 0, nullptr, 0,
+      KEY_READ | KEY_SET_VALUE | KEY_WOW64_64KEY, nullptr, &key, nullptr);
+  if (open != ERROR_SUCCESS) {
+    SetError(error, "usbmmidd_monitors_reg_open_failed:" + std::to_string(open));
+    return false;
+  }
+  const std::wstring target =
+      std::to_wstring(mode.width) + L"," + std::to_wstring(mode.height);
+  for (int slot = 0; slot <= 9; ++slot) {
+    const std::wstring name = std::to_wstring(slot);
+    wchar_t value[64] = {};
+    DWORD bytes = sizeof(value);
+    DWORD type = 0;
+    if (RegQueryValueExW(key, name.c_str(), nullptr, &type,
+                         reinterpret_cast<LPBYTE>(value), &bytes) == ERROR_SUCCESS &&
+        (type == REG_SZ || type == REG_EXPAND_SZ)) {
+      if (_wcsicmp(value, target.c_str()) == 0) {
+        RegCloseKey(key);
+        return true;
+      }
+    }
+  }
+  const DWORD write_bytes =
+      static_cast<DWORD>((target.size() + 1) * sizeof(wchar_t));
+  const LONG write_res = RegSetValueExW(
+      key, L"9", 0, REG_SZ, reinterpret_cast<const BYTE*>(target.c_str()),
+      write_bytes);
+  RegCloseKey(key);
+  if (write_res != ERROR_SUCCESS) {
+    SetError(error, "usbmmidd_monitors_reg_write_failed:" + std::to_string(write_res));
+    return false;
+  }
+  if (registry_modified != nullptr) *registry_modified = true;
+  LOG_INFO("usbmmidd: registered custom resolution {}x{} in slot 9",
+           mode.width, mode.height);
+  return true;
+}
+
 bool ProvisionUsbmmiddDisplay(VirtualDisplayMode mode, int* plugged,
                               std::string* error, UsbmmiddPrivacyPlug* privacy) {
   if (plugged != nullptr) *plugged = 0;
@@ -805,6 +854,18 @@ bool ProvisionUsbmmiddDisplay(VirtualDisplayMode mode, int* plugged,
   if (privacy && privacy->previous) {
     SetError(error, "usbmmidd_privacy_release_pending");
     return false;
+  }
+  if (!privacy) {
+    bool reg_modified = false;
+    std::string reg_error;
+    if (!EnsureUsbmmiddCustomMode(mode, &reg_modified, &reg_error)) {
+      LOG_WARN("usbmmidd: failed to register custom mode {}x{}, error={}",
+               mode.width, mode.height, reg_error);
+    }
+    if (reg_modified && CountUsbmmiddMonitors() > 0) {
+      std::string unplug_error;
+      UnplugUsbmmiddMonitor(package, 10 * 1000, &unplug_error);
+    }
   }
   // A sized privacy request means the guard already tried any existing
   // target at this size. The next connector reads the mode table at arrival.

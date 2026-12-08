@@ -2256,6 +2256,37 @@ void GuiApplication::ResetSettingsUi(bool gallery_window) {
   main->invoke_sync_swap_macos_ctrl_cmd(main->get_swap_macos_ctrl_cmd());
   main->set_lock_on_disconnect_enabled(config_center_->IsLockOnDisconnect());
   main->set_trusted_devices_only(config_center_->IsTrustedDevicesOnly());
+#ifdef _WIN32
+  {
+    main->set_remote_display_setting_available(true);
+    main->set_remote_display_auto_apply(config_center_->IsRemoteDisplayAutoApply());
+    const int rd_w = config_center_->GetRemoteDisplayWidth();
+    const int rd_h = config_center_->GetRemoteDisplayHeight();
+    int preset_idx = 5;
+    if (rd_w == 2388 && rd_h == 1668) preset_idx = 0;
+    else if (rd_w == 2732 && rd_h == 2048) preset_idx = 1;
+    else if (rd_w == 2048 && rd_h == 1536) preset_idx = 2;
+    else if (rd_w == 1920 && rd_h == 1080) preset_idx = 3;
+    else if (rd_w == 1600 && rd_h == 1200) preset_idx = 4;
+    main->set_remote_display_preset_index(preset_idx);
+    main->set_remote_display_custom_width(UiText(std::to_string(rd_w)));
+    main->set_remote_display_custom_height(UiText(std::to_string(rd_h)));
+    const int rd_dpi = config_center_->GetRemoteDisplayDpiScale();
+    int dpi_idx = 3;
+    if (rd_dpi <= 0) dpi_idx = 0;
+    else if (rd_dpi == 100) dpi_idx = 1;
+    else if (rd_dpi == 125) dpi_idx = 2;
+    else if (rd_dpi == 150) dpi_idx = 3;
+    else if (rd_dpi == 175) dpi_idx = 4;
+    else if (rd_dpi == 200) dpi_idx = 5;
+    else if (rd_dpi == 225) dpi_idx = 6;
+    else if (rd_dpi == 250) dpi_idx = 7;
+    main->set_remote_display_dpi_index(dpi_idx);
+    main->set_remote_display_use_virtual(config_center_->IsRemoteDisplayUseVirtual());
+    main->set_remote_display_device_filter(
+        UiText(config_center_->GetRemoteDisplayDeviceFilter()));
+  }
+#endif
 #if defined(_WIN32) || defined(__APPLE__) || (defined(__linux__) && !defined(__OHOS__))
   main->set_privacy_setting_available(true);
   main->set_lock_on_disconnect_available(true);
@@ -7197,6 +7228,52 @@ bool GuiApplication::PersistSettingsFromUi(bool gallery_window) {
     main->set_settings_save_error(UiText(
         localization::Literal("无法保存断开后锁屏设置，请重试。", localization_language_index_)));
     return false;
+  }
+#endif
+#ifdef _WIN32
+  {
+    static constexpr std::pair<int, int> kPresets[] = {
+        {2388, 1668}, {2732, 2048}, {2048, 1536}, {1920, 1080}, {1600, 1200}};
+    static constexpr int kDpis[] = {0, 100, 125, 150, 175, 200, 225, 250};
+    const int preset_idx = main->get_remote_display_preset_index();
+    int rd_w = 2388;
+    int rd_h = 1668;
+    if (preset_idx >= 0 && preset_idx < 5) {
+      rd_w = kPresets[preset_idx].first;
+      rd_h = kPresets[preset_idx].second;
+    } else {
+      try {
+        rd_w = std::stoi(std::string(main->get_remote_display_custom_width()));
+        rd_h = std::stoi(std::string(main->get_remote_display_custom_height()));
+      } catch (...) {
+        main->set_settings_save_error(UiText(
+            (localization_language_index_ == 0 || localization_language_index_ == 3)
+                ? "自定义分辨率格式无效，请输入有效整数。"
+                : "Invalid custom resolution."));
+        return false;
+      }
+      if (rd_w < 640 || rd_w > 7680 || rd_h < 480 || rd_h > 4320) {
+        main->set_settings_save_error(UiText(
+            (localization_language_index_ == 0 || localization_language_index_ == 3)
+                ? "自定义分辨率超出范围（宽 640-7680，高 480-4320）。"
+                : "Custom resolution out of range (640-7680 x 480-4320)."));
+        return false;
+      }
+    }
+    const int dpi_idx = std::clamp(main->get_remote_display_dpi_index(), 0, 7);
+    const int rd_dpi = kDpis[dpi_idx];
+    if (config_center_->SetRemoteDisplayAutoApply(main->get_remote_display_auto_apply()) != 0 ||
+        config_center_->SetRemoteDisplayResolution(rd_w, rd_h) != 0 ||
+        config_center_->SetRemoteDisplayDpiScale(rd_dpi) != 0 ||
+        config_center_->SetRemoteDisplayUseVirtual(main->get_remote_display_use_virtual()) != 0 ||
+        config_center_->SetRemoteDisplayDeviceFilter(
+            std::string(main->get_remote_display_device_filter())) != 0) {
+      main->set_settings_save_error(UiText(
+          localization::Literal("保存失败，请重试", localization_language_index_)));
+      return false;
+    }
+    main->set_remote_display_custom_width(UiText(std::to_string(rd_w)));
+    main->set_remote_display_custom_height(UiText(std::to_string(rd_h)));
   }
 #endif
   if (config_center_->SetPrivacyLocalUnlock(main->get_privacy_local_unlock_allowed()) != 0) {

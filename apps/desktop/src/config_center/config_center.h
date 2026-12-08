@@ -111,6 +111,13 @@ class ConfigCenter {
   int SetMacosImmersiveFullscreen(bool enabled);
   bool IsMacosImmersiveFullscreenEnabled() const { return macos_immersive_fullscreen_.load(); }
 #endif
+#if defined(_WIN32)
+  int SetRemoteDisplayAutoApply(bool enabled);
+  int SetRemoteDisplayResolution(int width, int height);
+  int SetRemoteDisplayDpiScale(int dpi_scale);
+  int SetRemoteDisplayUseVirtual(bool enabled);
+  int SetRemoteDisplayDeviceFilter(const std::string& filter);
+#endif
   int SetMuteLocalAudio(bool enabled);
   bool IsMuteLocalAudio() const { return mute_local_audio_.load(); }
   int SetLockOnDisconnect(bool enabled);
@@ -171,6 +178,14 @@ class ConfigCenter {
   PrivacyScreenMode GetPrivacyScreenMode() const { return privacy_screen_mode_.load(); }
 #else
   static constexpr PrivacyScreenMode GetPrivacyScreenMode() { return PrivacyScreenMode::black; }
+#endif
+#if defined(_WIN32)
+  bool IsRemoteDisplayAutoApply() const { return remote_display_auto_apply_.load(); }
+  int GetRemoteDisplayWidth() const { return remote_display_width_.load(); }
+  int GetRemoteDisplayHeight() const { return remote_display_height_.load(); }
+  int GetRemoteDisplayDpiScale() const { return remote_display_dpi_scale_.load(); }
+  bool IsRemoteDisplayUseVirtual() const { return remote_display_use_virtual_.load(); }
+  std::string GetRemoteDisplayDeviceFilter() const;
 #endif
   bool IsLockOnDisconnect() const;
   bool IsTrustedDevicesOnly() const;
@@ -241,6 +256,15 @@ class ConfigCenter {
 #ifdef __APPLE__
   std::atomic<bool> auto_virtual_display_{true};
   std::atomic<bool> macos_immersive_fullscreen_{true};
+#endif
+#ifdef _WIN32
+  std::atomic<bool> remote_display_auto_apply_{true};
+  std::atomic<int> remote_display_width_{2388};
+  std::atomic<int> remote_display_height_{1668};
+  std::atomic<int> remote_display_dpi_scale_{150};
+  std::atomic<bool> remote_display_use_virtual_{true};
+  mutable std::mutex remote_display_filter_mutex_;
+  std::string remote_display_device_filter_;
 #endif
   std::atomic<bool> mute_local_audio_{false};
   std::atomic<bool> lock_on_disconnect_{false};

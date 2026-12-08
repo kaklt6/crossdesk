@@ -72,6 +72,9 @@ bool IsUsbmmiddDriverInstalled();
 
 // Each step is idempotent so a retry after a partial failure converges.
 DWORD InstallUsbmmiddDriver(const UsbmmiddPackage& package, std::string* error);
+bool EnsureUsbmmiddCustomMode(VirtualDisplayMode mode,
+                              bool* registry_modified = nullptr,
+                              std::string* error = nullptr);
 bool PlugUsbmmiddMonitor(const UsbmmiddPackage& package, DWORD timeout_ms,
                          std::string* error);
 bool UnplugUsbmmiddMonitor(const UsbmmiddPackage& package, DWORD timeout_ms,

@@ -21,6 +21,7 @@
 #include "platform/windows/autostart_task.h"
 #include "platform/windows/executable_path.h"
 #include "platform/windows/privacy/privacy_display_off.h"
+#include "platform/windows/screen_capturer/remote_display_profile_win.h"
 #include "platform/windows/gui/slint_backend.h"
 #include "platform/windows/gui/runtime/vb_cable_setup.h"
 #include "platform/windows/runtime_daemon.h"
@@ -366,6 +367,12 @@ int main(int argc, char* argv[]) {
     crossdesk::PathManager paths("CrossDesk");
     crossdesk::InitLogger(paths.GetLogPath(), "crossdesk-display-guard");
     return crossdesk::RunWindowsPrivacyDisplayGuard(argc, argv);
+  }
+  if (argc > 1 && std::strcmp(argv[1], "--windows-remote-display-guard") == 0) {
+    crossdesk::PathManager paths("CrossDesk");
+    crossdesk::InitLogger(paths.GetLogPath().string(),
+                          "crossdesk-remote-display-guard");
+    return crossdesk::RunWindowsRemoteDisplayGuard(argc, argv);
   }
 #endif
 #ifdef __APPLE__

@@ -234,6 +234,36 @@ inline int ApplyMainWindowStrings(
   strings.set_mute_local_audio(Text(localization::mute_local_audio[language]));
   strings.set_privacy_on_connect(Text(localization::privacy_on_connect[language]));
   strings.set_lock_on_disconnect(Text(localization::lock_on_disconnect[language]));
+#ifdef _WIN32
+  auto rd_text = [&](const char* zh, const char* en) {
+    return Text((language == 0 || language == 3) ? zh : en);
+  };
+  strings.set_remote_display_title(rd_text("远控显示自动适配", "Remote Display Auto-Adapt"));
+  strings.set_remote_display_auto_apply(rd_text("远控连接时自动调整分辨率与系统缩放", "Auto-adjust display resolution & scaling on connect"));
+  strings.set_remote_display_preset(rd_text("目标分辨率", "Target resolution"));
+  strings.set_remote_display_custom_size(rd_text("自定义分辨率 (宽 × 高)", "Custom resolution (W × H)"));
+  strings.set_remote_display_dpi(rd_text("系统缩放比例", "System DPI scaling"));
+  strings.set_remote_display_virtual(rd_text("使用虚拟显示器（消除黑边）", "Use virtual display (eliminate black bars)"));
+  strings.set_remote_display_device_filter(rd_text("仅对指定设备 ID 生效", "Only for device ID"));
+  strings.set_remote_display_device_filter_hint(rd_text("留空表示对全部设备生效", "Blank = all devices"));
+  {
+    std::vector<slint::SharedString> presets{
+        Text("iPad Pro 11\" (2388 × 1668)"),
+        Text("iPad Pro 12.9\" (2732 × 2048)"),
+        Text("iPad 4:3 (2048 × 1536)"),
+        Text("1920 × 1080"),
+        Text("1600 × 1200"),
+        rd_text("自定义", "Custom")};
+    window->set_remote_display_preset_options(
+        std::make_shared<slint::VectorModel<slint::SharedString>>(presets));
+    std::vector<slint::SharedString> dpis{
+        rd_text("保持不变", "Keep"),
+        Text("100%"), Text("125%"), Text("150%"),
+        Text("175%"), Text("200%"), Text("225%"), Text("250%")};
+    window->set_remote_display_dpi_options(
+        std::make_shared<slint::VectorModel<slint::SharedString>>(dpis));
+  }
+#endif
   strings.set_file_save_path(
       Text(localization::file_transfer_save_path[language]));
   strings.set_default_desktop(Text(localization::default_desktop[language]));

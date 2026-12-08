@@ -1,0 +1,703 @@
+/*
+ * @Author: CrossDesk Custom Fork
+ * @Date: 2026-12-08
+ * Copyright (c) 2026, GPL-3.0
+ */
+
+#include "remote_display_profile_win.h"
+
+#include <algorithm>
+#include <charconv>
+#include <cstring>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include "../privacy/privacy_cursor_process.h"
+#include "../privacy/privacy_display_off.h"
+#include "../virtual_display/usbmmidd_virtual_display.h"
+#include "../virtual_display/virtual_display_provisioner.h"
+#include "../windows_thread_dpi.h"
+#include "rd_log.h"
+
+namespace crossdesk {
+namespace {
+
+struct DisplayLayoutSnapshot {
+  std::vector<DISPLAYCONFIG_PATH_INFO> paths;
+  std::vector<DISPLAYCONFIG_MODE_INFO> modes;
+
+  const DISPLAYCONFIG_MODE_INFO* SourceMode(const DISPLAYCONFIG_PATH_INFO& path) const {
+    const auto index = path.sourceInfo.modeInfoIdx;
+    if (index >= modes.size() ||
+        modes[index].infoType != DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE) {
+      return nullptr;
+    }
+    return &modes[index];
+  }
+
+  bool Read() {
+    for (int retry = 0; retry < 4; ++retry) {
+      UINT32 p = 0;
+      UINT32 m = 0;
+      if (GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &p, &m) != ERROR_SUCCESS ||
+          p == 0) {
+        return false;
+      }
+      paths.resize(p);
+      modes.resize(m);
+      const LONG result = QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &p, paths.data(),
+                                             &m, modes.data(), nullptr);
+      if (result == ERROR_INSUFFICIENT_BUFFER) {
+        continue;
+      }
+      if (result != ERROR_SUCCESS || p == 0) {
+        return false;
+      }
+      paths.resize(p);
+      modes.resize(m);
+      return true;
+    }
+    return false;
+  }
+
+  bool Apply() {
+    return SetDisplayConfig(
+               static_cast<UINT32>(paths.size()), paths.data(),
+               static_cast<UINT32>(modes.size()), modes.data(),
+               SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES) ==
+           ERROR_SUCCESS;
+  }
+};
+
+bool SameTarget(const DISPLAYCONFIG_PATH_TARGET_INFO& a,
+                const DISPLAYCONFIG_PATH_TARGET_INFO& b) {
+  return a.id == b.id && a.adapterId.LowPart == b.adapterId.LowPart &&
+         a.adapterId.HighPart == b.adapterId.HighPart;
+}
+
+bool CoversRect(const RECT& outer, const RECT& inner) {
+  return outer.left <= inner.left && outer.top <= inner.top &&
+         outer.right >= inner.right && outer.bottom >= inner.bottom;
+}
+
+struct SavedMaximizedWindow {
+  HWND hwnd = nullptr;
+  DWORD thread = 0;
+  DWORD process = 0;
+  LONG frame_style = 0;
+  UINT dpi = 96;
+  RECT bounds{};
+  MONITORINFOEXW monitor{};
+  bool work_area_seen = false;
+
+  bool Read(HWND window) {
+    if (!IsWindowVisible(window) || !IsZoomed(window)) {
+      return false;
+    }
+    hwnd = window;
+    thread = GetWindowThreadProcessId(hwnd, &process);
+    frame_style = GetWindowLongW(hwnd, GWL_STYLE) & (WS_OVERLAPPEDWINDOW | WS_POPUP);
+    dpi = PrivacyWindowDpi(hwnd);
+    monitor.cbSize = sizeof(monitor);
+    return thread != 0 && (frame_style & WS_THICKFRAME) && !(frame_style & WS_POPUP) &&
+           GetWindowRect(hwnd, &bounds) &&
+           GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONULL), &monitor);
+  }
+
+  static BOOL CALLBACK Save(HWND hwnd, LPARAM context) {
+    SavedMaximizedWindow window{};
+    if (window.Read(hwnd) && CoversRect(window.bounds, window.monitor.rcWork) &&
+        !CoversRect(window.bounds, window.monitor.rcMonitor)) {
+      reinterpret_cast<std::vector<SavedMaximizedWindow>*>(context)->push_back(window);
+    }
+    return TRUE;
+  }
+
+  bool RestoreIfReady() {
+    SavedMaximizedWindow current{};
+    if (!current.Read(hwnd) || current.thread != thread || current.process != process ||
+        current.frame_style != frame_style) {
+      return true;
+    }
+    const bool matched = current.dpi == dpi &&
+                         lstrcmpiW(current.monitor.szDevice, monitor.szDevice) == 0 &&
+                         EqualRect(&current.monitor.rcMonitor, &monitor.rcMonitor) &&
+                         EqualRect(&current.monitor.rcWork, &monitor.rcWork);
+    const bool ready = matched && work_area_seen;
+    work_area_seen = matched;
+    if (!ready) {
+      return false;
+    }
+    if (!CoversRect(current.bounds, monitor.rcMonitor) ||
+        EqualRect(&current.bounds, &monitor.rcMonitor)) {
+      return true;
+    }
+    SetWindowPos(hwnd, nullptr, bounds.left, bounds.top,
+                 bounds.right - bounds.left, bounds.bottom - bounds.top,
+                 SWP_ASYNCWINDOWPOS | SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER);
+    return true;
+  }
+};
+
+struct ScopedHandle {
+  HANDLE value = nullptr;
+  ~ScopedHandle() {
+    if (value) {
+      CloseHandle(value);
+    }
+  }
+};
+
+HANDLE ParseHandleArg(const char* arg) {
+  uintptr_t value = 0;
+  const char* end = arg + std::strlen(arg);
+  const auto parsed = std::from_chars(arg, end, value);
+  return parsed.ec == std::errc{} && parsed.ptr == end
+             ? reinterpret_cast<HANDLE>(value)
+             : nullptr;
+}
+
+int ParseIntArg(const char* arg, int fallback) {
+  int value = fallback;
+  const char* end = arg + std::strlen(arg);
+  const auto parsed = std::from_chars(arg, end, value);
+  return parsed.ec == std::errc{} && parsed.ptr == end ? value : fallback;
+}
+
+bool FindPrimaryPhysicalDisplay(std::wstring& device_name, DEVMODEW& current_mode,
+                                bool& has_mode) {
+  has_mode = false;
+  for (DWORD index = 0; index < 64; ++index) {
+    DISPLAY_DEVICEW adapter{};
+    adapter.cb = sizeof(adapter);
+    if (!EnumDisplayDevicesW(nullptr, index, &adapter, 0)) {
+      break;
+    }
+    if (!(adapter.StateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP)) {
+      continue;
+    }
+    if (IsUsbmmiddAdapter(adapter.DeviceString, adapter.DeviceID)) {
+      continue;
+    }
+    if ((adapter.StateFlags & DISPLAY_DEVICE_PRIMARY_DEVICE) || device_name.empty()) {
+      device_name = adapter.DeviceName;
+      if (adapter.StateFlags & DISPLAY_DEVICE_PRIMARY_DEVICE) {
+        break;
+      }
+    }
+  }
+  if (device_name.empty()) {
+    return false;
+  }
+  current_mode = {};
+  current_mode.dmSize = sizeof(current_mode);
+  has_mode = EnumDisplaySettingsW(device_name.c_str(), ENUM_CURRENT_SETTINGS,
+                                  &current_mode) != FALSE;
+  return has_mode;
+}
+
+bool SupportsPhysicalResolution(const std::wstring& device_name,
+                                  const DEVMODEW& current, int width, int height,
+                                  DEVMODEW& matched_mode) {
+  for (DWORD index = 0; index < 4096; ++index) {
+    DEVMODEW mode{};
+    mode.dmSize = sizeof(mode);
+    if (!EnumDisplaySettingsW(device_name.c_str(), index, &mode)) {
+      break;
+    }
+    if (mode.dmBitsPerPel != current.dmBitsPerPel ||
+        (mode.dmDisplayFlags & DM_INTERLACED)) {
+      continue;
+    }
+    if (static_cast<int>(mode.dmPelsWidth) == width &&
+        static_cast<int>(mode.dmPelsHeight) == height) {
+      mode.dmPosition = current.dmPosition;
+      mode.dmDisplayOrientation = current.dmDisplayOrientation;
+      mode.dmDisplayFixedOutput = current.dmDisplayFixedOutput;
+      mode.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT | DM_BITSPERPEL |
+                      DM_DISPLAYFLAGS | DM_DISPLAYFREQUENCY |
+                      (current.dmFields & (DM_POSITION | DM_DISPLAYORIENTATION |
+                                           DM_DISPLAYFIXEDOUTPUT));
+      matched_mode = mode;
+      return true;
+    }
+  }
+  return false;
+}
+
+}  // namespace
+
+int RunWindowsRemoteDisplayGuard(int argc, char** argv) {
+  // Args: <exe> --windows-remote-display-guard <parent> <stop> <ready> <w> <h> <dpi>
+  if (argc != 8) {
+    return ERROR_INVALID_PARAMETER;
+  }
+  HANDLE watched[] = {ParseHandleArg(argv[2]), ParseHandleArg(argv[3])};
+  HANDLE ready = ParseHandleArg(argv[4]);
+  if (!watched[0] || !watched[1] || !ready ||
+      WaitForMultipleObjects(2, watched, FALSE, 0) != WAIT_TIMEOUT) {
+    return ERROR_INVALID_HANDLE;
+  }
+  const int target_width = std::clamp(ParseIntArg(argv[5], 2388), 640, 7680);
+  const int target_height = std::clamp(ParseIntArg(argv[6], 1668), 480, 4320);
+  const int target_dpi = ParseIntArg(argv[7], 150);
+
+  ScopedHandle owner{
+      CreateMutexW(nullptr, TRUE, L"Local\\CrossDesk.RemoteDisplayProfile")};
+  if (!owner.value || GetLastError() == ERROR_ALREADY_EXISTS) {
+    return ERROR_BUSY;
+  }
+
+  DisplayLayoutSnapshot original;
+  if (!original.Read()) {
+    return ERROR_BAD_CONFIGURATION;
+  }
+  const auto original_dpi = QueryActiveWindowsDisplayDpi();
+
+  ScopedWindowsPhysicalCoordinates coordinates;
+  std::vector<SavedMaximizedWindow> maximized;
+  if (coordinates.active()) {
+    EnumWindows(SavedMaximizedWindow::Save, reinterpret_cast<LPARAM>(&maximized));
+  }
+  RECT taskbar{};
+  const bool track_taskbar = !maximized.empty() &&
+      GetWindowRect(FindWindowW(L"Shell_TrayWnd", nullptr), &taskbar) &&
+      !IsRectEmpty(&taskbar);
+
+  VirtualDisplayProvisioner display;
+  std::string error;
+  const auto usable_target = [](const auto& path) {
+    return path.targetInfo.targetAvailable && IsUsbmmiddDisplayTarget(path.targetInfo);
+  };
+  const bool needs_display =
+      std::none_of(original.paths.begin(), original.paths.end(), usable_target);
+
+  const VirtualDisplayMode requested{target_width, target_height};
+  if (needs_display) {
+    ScopedHandle finished{CreateEventW(nullptr, TRUE, FALSE, nullptr)};
+    if (!finished.value) {
+      return GetLastError();
+    }
+    std::thread cancellation([&] {
+      HANDLE handles[] = {finished.value, watched[0], watched[1]};
+      if (WaitForMultipleObjects(3, handles, FALSE, INFINITE) != WAIT_OBJECT_0) {
+        display.RequestCancel();
+      }
+    });
+    const bool acquired = display.Acquire(requested, &error);
+    SetEvent(finished.value);
+    cancellation.join();
+    if (!acquired) {
+      LOG_ERROR("Remote display guard: virtual display failed: {}", error);
+      return ERROR_DEVICE_NOT_AVAILABLE;
+    }
+  }
+
+  DisplayLayoutSnapshot active;
+  DISPLAYCONFIG_PATH_INFO selected{};
+  const ULONGLONG deadline = GetTickCount64() + 5000;
+  do {
+    if (active.Read()) {
+      const auto target = std::find_if(active.paths.begin(), active.paths.end(),
+                                       usable_target);
+      if (target != active.paths.end()) {
+        selected = *target;
+        break;
+      }
+    }
+    if (WaitForMultipleObjects(2, watched, FALSE, 100) != WAIT_TIMEOUT) {
+      display.Release();
+      return ERROR_CANCELLED;
+    }
+  } while (GetTickCount64() < deadline);
+
+  if (!(selected.flags & DISPLAYCONFIG_PATH_ACTIVE)) {
+    display.Release();
+    return ERROR_NOT_FOUND;
+  }
+  const auto* current_mode = active.SourceMode(selected);
+  if (!current_mode) {
+    display.Release();
+    return ERROR_BAD_CONFIGURATION;
+  }
+
+  auto mode = *current_mode;
+  auto& source = mode.sourceMode;
+  DISPLAYCONFIG_SOURCE_DEVICE_NAME source_name{};
+  source_name.header = {DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME,
+                        sizeof(source_name), selected.sourceInfo.adapterId,
+                        selected.sourceInfo.id};
+  VirtualDisplayMode chosen{};
+  if (DisplayConfigGetDeviceInfo(&source_name.header) == ERROR_SUCCESS &&
+      ChooseUsbmmiddDisplayMode(source_name.viewGdiDeviceName, requested, &chosen)) {
+    source.width = static_cast<UINT32>(chosen.width);
+    source.height = static_cast<UINT32>(chosen.height);
+  } else {
+    LOG_WARN("Remote display guard: requested {}x{} unavailable on usbmmidd, keeping {}x{}",
+             requested.width, requested.height, source.width, source.height);
+  }
+  source.position = {0, 0};
+  selected.sourceInfo.modeInfoIdx = 0;
+  selected.targetInfo.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
+
+  if (WaitForMultipleObjects(2, watched, FALSE, 0) != WAIT_TIMEOUT) {
+    display.Release();
+    return ERROR_CANCELLED;
+  }
+  if (SetDisplayConfig(1, &selected, 1, &mode,
+                       SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES) !=
+      ERROR_SUCCESS) {
+    display.Release();
+    return ERROR_BAD_CONFIGURATION;
+  }
+
+  // Apply system DPI scaling (e.g., 150%) on the isolated virtual source.
+  if (target_dpi > 0) {
+    for (int attempt = 0; attempt < 15; ++attempt) {
+      DisplayLayoutSnapshot settled;
+      if (settled.Read() && !settled.paths.empty()) {
+        const auto& active_path = settled.paths.front();
+        if (SetWindowsDisplayDpiPercent(active_path.sourceInfo.adapterId,
+                                        active_path.sourceInfo.id, target_dpi)) {
+          LOG_INFO("Remote display guard: set {}x{} @ {}% DPI",
+                   source.width, source.height, target_dpi);
+          break;
+        }
+      }
+      Sleep(100);
+    }
+  }
+
+  DWORD result = ERROR_SUCCESS;
+  bool announced = false;
+  do {
+    if (!active.Read() || active.paths.size() != 1 ||
+        !active.paths[0].targetInfo.targetAvailable ||
+        !SameTarget(active.paths.front().targetInfo, selected.targetInfo)) {
+      result = ERROR_INVALID_STATE;
+      break;
+    }
+    if (!announced) {
+      if (!SetEvent(ready)) {
+        result = GetLastError();
+        break;
+      }
+      announced = true;
+    }
+  } while (WaitForMultipleObjects(2, watched, FALSE, 100) == WAIT_TIMEOUT);
+
+  SetEvent(watched[1]);
+  display.Release();
+
+  bool restored = original.Apply();
+  for (int attempt = 0; !restored && attempt < 10; ++attempt) {
+    Sleep(100);
+    restored = original.Apply();
+  }
+  while (!restored) {
+    if (SetDisplayConfig(0, nullptr, 0, nullptr, SDC_APPLY | SDC_USE_DATABASE_CURRENT) ==
+        ERROR_SUCCESS) {
+      restored = true;
+      break;
+    }
+    Sleep(500);
+    restored = original.Apply();
+  }
+
+  if (restored && !original_dpi.empty()) {
+    for (int attempt = 0; attempt < 20; ++attempt) {
+      if (RestoreWindowsDisplayDpi(original_dpi)) {
+        LOG_INFO("Remote display guard: restored original layout and DPI scale");
+        break;
+      }
+      Sleep(100);
+    }
+  }
+
+  if (restored && !maximized.empty()) {
+    for (int attempt = 0; !maximized.empty() && attempt < 30; ++attempt) {
+      Sleep(100);
+      RECT current{};
+      if (track_taskbar &&
+          (!GetWindowRect(FindWindowW(L"Shell_TrayWnd", nullptr), &current) ||
+           !EqualRect(&current, &taskbar))) {
+        for (auto& window : maximized) {
+          window.work_area_seen = false;
+        }
+        continue;
+      }
+      for (auto it = maximized.begin(); it != maximized.end();) {
+        if (it->RestoreIfReady()) {
+          it = maximized.erase(it);
+        } else {
+          ++it;
+        }
+      }
+    }
+  }
+  return result;
+}
+
+WindowsRemoteDisplayProfile::~WindowsRemoteDisplayProfile() { Restore(); }
+
+bool WindowsRemoteDisplayProfile::StartGuardProcess(int width, int height,
+                                                    int dpi_scale,
+                                                    std::string& error) {
+  ScopedHandle parent;
+  ScopedHandle stop;
+  ScopedHandle ready;
+  SECURITY_ATTRIBUTES security{sizeof(security), nullptr, TRUE};
+  stop.value = CreateEventW(&security, TRUE, FALSE, nullptr);
+  ready.value = CreateEventW(&security, TRUE, FALSE, nullptr);
+  if (!stop.value || !ready.value ||
+      !DuplicateHandle(GetCurrentProcess(), GetCurrentProcess(),
+                       GetCurrentProcess(), &parent.value, SYNCHRONIZE, TRUE, 0)) {
+    error = "Cannot create remote display guard handles";
+    return false;
+  }
+
+  std::vector<wchar_t> path(32768);
+  const DWORD length =
+      GetModuleFileNameW(nullptr, path.data(), static_cast<DWORD>(path.size()));
+  if (!length || length >= path.size()) {
+    error = "Cannot locate executable path";
+    return false;
+  }
+
+  HANDLE inherited[] = {parent.value, stop.value, ready.value};
+  SIZE_T bytes = 0;
+  InitializeProcThreadAttributeList(nullptr, 1, 0, &bytes);
+  std::vector<BYTE> storage(bytes);
+  STARTUPINFOEXW startup{};
+  startup.StartupInfo.cb = sizeof(startup);
+  startup.lpAttributeList =
+      reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(storage.data());
+  if (!InitializeProcThreadAttributeList(startup.lpAttributeList, 1, 0, &bytes)) {
+    error = "Cannot initialize guard process attributes";
+    return false;
+  }
+
+  std::wstring command =
+      L"\"" + std::wstring(path.data()) + L"\" --windows-remote-display-guard";
+  for (HANDLE h : inherited) {
+    command += L" " + std::to_wstring(reinterpret_cast<uintptr_t>(h));
+  }
+  command += L" " + std::to_wstring(width) + L" " + std::to_wstring(height) +
+             L" " + std::to_wstring(dpi_scale);
+
+  PROCESS_INFORMATION child{};
+  bool fallback = false;
+  const bool ok =
+      UpdateProcThreadAttribute(startup.lpAttributeList, 0,
+                                PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inherited,
+                                sizeof(inherited), nullptr, nullptr) &&
+      CreatePrivacyCursorProcess(path.data(), command, startup, child, fallback);
+  DeleteProcThreadAttributeList(startup.lpAttributeList);
+  if (!ok) {
+    error = "Cannot launch remote display guard process";
+    return false;
+  }
+
+  CloseHandle(child.hThread);
+  guard_process_ = child.hProcess;
+  guard_stop_ = stop.value;
+  guard_ready_ = ready.value;
+  guard_ready_signaled_ = false;
+  guard_failed_ = false;
+  stop.value = nullptr;
+  ready.value = nullptr;
+  return true;
+}
+
+void WindowsRemoteDisplayProfile::StopGuardProcess() {
+  if (!guard_process_) {
+    return;
+  }
+  if (guard_stop_) {
+    SetEvent(guard_stop_);
+  }
+  WaitForSingleObject(guard_process_, 6000);
+  CloseHandle(guard_process_);
+  guard_process_ = nullptr;
+  if (guard_stop_) {
+    CloseHandle(guard_stop_);
+    guard_stop_ = nullptr;
+  }
+  if (guard_ready_) {
+    CloseHandle(guard_ready_);
+    guard_ready_ = nullptr;
+  }
+  guard_ready_signaled_ = false;
+  guard_failed_ = false;
+}
+
+bool WindowsRemoteDisplayProfile::ApplyDirectPhysical(
+    const RemoteDisplayProfileConfig& config) {
+  std::wstring device_name;
+  DEVMODEW current{};
+  if (!FindPrimaryPhysicalDisplay(device_name, current, direct_mode_changed_)) {
+    direct_mode_changed_ = false;
+    return false;
+  }
+  direct_device_name_ = device_name;
+  saved_physical_mode_ = current;
+  saved_dpi_snapshots_ = QueryActiveWindowsDisplayDpi();
+  direct_dpi_saved_ = !saved_dpi_snapshots_.empty();
+
+  DEVMODEW matched{};
+  if (SupportsPhysicalResolution(device_name, current, config.width, config.height,
+                                 matched) &&
+      (static_cast<int>(current.dmPelsWidth) != config.width ||
+       static_cast<int>(current.dmPelsHeight) != config.height)) {
+    if (ChangeDisplaySettingsExW(device_name.c_str(), &matched, nullptr, CDS_TEST,
+                                 nullptr) == DISP_CHANGE_SUCCESSFUL &&
+        ChangeDisplaySettingsExW(device_name.c_str(), &matched, nullptr, 0,
+                                 nullptr) == DISP_CHANGE_SUCCESSFUL) {
+      LOG_INFO("Remote display: switched physical display '{}' to {}x{}",
+               "primary", config.width, config.height);
+    } else {
+      direct_mode_changed_ = false;
+    }
+  } else {
+    direct_mode_changed_ = false;
+  }
+
+  if (config.dpi_scale > 0) {
+    const auto active_dpi = QueryActiveWindowsDisplayDpi();
+    for (const auto& entry : active_dpi) {
+      if (_wcsicmp(entry.gdi_device_name.c_str(), device_name.c_str()) == 0 ||
+          active_dpi.size() == 1) {
+        if (SetWindowsDisplayDpiPercent(entry.adapter_id, entry.source_id,
+                                        config.dpi_scale)) {
+          LOG_INFO("Remote display: set physical DPI scaling to {}%",
+                   config.dpi_scale);
+        }
+        break;
+      }
+    }
+  }
+  return true;
+}
+
+void WindowsRemoteDisplayProfile::RestoreDirectPhysical() {
+  if (direct_mode_changed_ && !direct_device_name_.empty()) {
+    DEVMODEW current{};
+    current.dmSize = sizeof(current);
+    if (EnumDisplaySettingsW(direct_device_name_.c_str(), ENUM_CURRENT_SETTINGS,
+                               &current) &&
+        (current.dmPelsWidth != saved_physical_mode_.dmPelsWidth ||
+         current.dmPelsHeight != saved_physical_mode_.dmPelsHeight)) {
+      ChangeDisplaySettingsExW(direct_device_name_.c_str(), &saved_physical_mode_,
+                               nullptr, 0, nullptr);
+    }
+    direct_mode_changed_ = false;
+  }
+  if (direct_dpi_saved_) {
+    for (int attempt = 0; attempt < 10; ++attempt) {
+      if (RestoreWindowsDisplayDpi(saved_dpi_snapshots_)) {
+        break;
+      }
+      Sleep(100);
+    }
+    saved_dpi_snapshots_.clear();
+    direct_dpi_saved_ = false;
+  }
+}
+
+bool WindowsRemoteDisplayProfile::Apply(const RemoteDisplayProfileConfig& config) {
+  if (!config.enabled) {
+    Restore();
+    return false;
+  }
+  if (active_ && applied_config_ == config) {
+    if (guard_process_) {
+      DWORD code = 0;
+      if (GetExitCodeProcess(guard_process_, &code) && code == STILL_ACTIVE) {
+        return true;
+      }
+      LOG_WARN("Remote display guard exited (code={}); falling back to direct DPI",
+               code);
+      StopGuardProcess();
+      guard_failed_ = true;
+      ApplyDirectPhysical(config);
+    }
+    return true;
+  }
+
+  Restore();
+  applied_config_ = config;
+  active_ = true;
+
+  if (GetWindowsPrivacyOutputState() != PrivacyOutputState::inactive) {
+    LOG_INFO("Remote display: privacy isolation active; applying DPI scale {}%",
+             config.dpi_scale);
+    saved_dpi_snapshots_ = QueryActiveWindowsDisplayDpi();
+    direct_dpi_saved_ = !saved_dpi_snapshots_.empty();
+    if (config.dpi_scale > 0 && !saved_dpi_snapshots_.empty()) {
+      SetWindowsDisplayDpiPercent(saved_dpi_snapshots_.front().adapter_id,
+                                  saved_dpi_snapshots_.front().source_id,
+                                  config.dpi_scale);
+    }
+    return true;
+  }
+
+  std::wstring primary_name;
+  DEVMODEW current{};
+  DEVMODEW matched{};
+  bool has_primary_mode = false;
+  const bool has_primary =
+      FindPrimaryPhysicalDisplay(primary_name, current, has_primary_mode);
+  const bool native_supported =
+      has_primary &&
+      SupportsPhysicalResolution(primary_name, current, config.width, config.height,
+                                 matched);
+
+  if (!native_supported && config.use_virtual_display && !guard_failed_) {
+    std::string error;
+    if (StartGuardProcess(config.width, config.height, config.dpi_scale, error)) {
+      LOG_INFO("Remote display: started virtual display guard for {}x{} @ {}%",
+               config.width, config.height, config.dpi_scale);
+      return true;
+    }
+    LOG_WARN("Remote display: virtual guard launch failed ({}), using direct DPI",
+             error);
+  }
+
+  ApplyDirectPhysical(config);
+  return true;
+}
+
+bool WindowsRemoteDisplayProfile::PollReady() {
+  if (!active_ || !guard_process_) {
+    return false;
+  }
+  DWORD code = 0;
+  if (!GetExitCodeProcess(guard_process_, &code) || code != STILL_ACTIVE) {
+    LOG_WARN("Remote display guard failed (code={}); falling back to direct DPI",
+             code);
+    StopGuardProcess();
+    guard_failed_ = true;
+    ApplyDirectPhysical(applied_config_);
+    return true;
+  }
+  if (!guard_ready_signaled_ && guard_ready_ &&
+      WaitForSingleObject(guard_ready_, 0) == WAIT_OBJECT_0) {
+    guard_ready_signaled_ = true;
+    return true;
+  }
+  return false;
+}
+
+bool WindowsRemoteDisplayProfile::Restore() {
+  if (!active_) {
+    return true;
+  }
+  StopGuardProcess();
+  RestoreDirectPhysical();
+  active_ = false;
+  applied_config_ = {};
+  return true;
+}
+
+}  // namespace crossdesk

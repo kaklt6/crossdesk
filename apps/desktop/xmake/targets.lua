@@ -440,6 +440,7 @@ function setup_targets()
                 "apps/desktop/src/platform/windows/screen_capturer/dxgi_nv12_frames.cpp",
                 "apps/desktop/src/platform/windows/screen_capturer/screen_capturer_gdi.cpp",
                 "apps/desktop/src/platform/windows/screen_capturer/screen_capturer_win.cpp",
+                "apps/desktop/src/platform/windows/screen_capturer/remote_display_profile_win.cpp",
                 "apps/desktop/src/platform/windows/screen_capturer/screen_capturer_factory.cpp")
             add_files("apps/desktop/src/platform/windows/virtual_display/usbmmidd_virtual_display.cpp",
                 "apps/desktop/src/platform/windows/virtual_display/virtual_display_provisioner.cpp")

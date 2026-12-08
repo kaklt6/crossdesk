@@ -201,6 +201,14 @@ export global UiStrings {
     in-out property <string> mute-local-audio: "Sound on controller only";
     in-out property <string> privacy-on-connect: "Privacy screen on connect";
     in-out property <string> lock-on-disconnect: "Lock screen on disconnect";
+    in-out property <string> remote-display-title: "Remote Display Auto-Adapt";
+    in-out property <string> remote-display-auto-apply: "Auto-adjust display resolution & scaling on connect";
+    in-out property <string> remote-display-preset: "Target resolution";
+    in-out property <string> remote-display-custom-size: "Custom resolution (W × H)";
+    in-out property <string> remote-display-dpi: "System DPI scaling";
+    in-out property <string> remote-display-virtual: "Use virtual display (eliminate black bars)";
+    in-out property <string> remote-display-device-filter: "Only for device ID";
+    in-out property <string> remote-display-device-filter-hint: "Blank = all devices";
     in-out property <string> file-save-path: "File save path";
     in-out property <string> default-desktop: "Desktop";
     in-out property <string> server-host: "Server host";
@@ -1005,6 +1013,25 @@ export component MainWindow inherits Window {
     in-out property <int> privacy-mode-index: 0;
     in property <bool> lock-on-disconnect-available: false;
     in-out property <bool> lock-on-disconnect-enabled: false;
+    in property <bool> remote-display-setting-available: false;
+    in-out property <bool> remote-display-auto-apply: true;
+    in property <[string]> remote-display-preset-options: [
+        "iPad Pro 11\" (2388 × 1668)",
+        "iPad Pro 12.9\" (2732 × 2048)",
+        "iPad 4:3 (2048 × 1536)",
+        "1920 × 1080",
+        "1600 × 1200",
+        "Custom"
+    ];
+    in-out property <int> remote-display-preset-index: 0;
+    in-out property <string> remote-display-custom-width: "2388";
+    in-out property <string> remote-display-custom-height: "1668";
+    in property <[string]> remote-display-dpi-options: [
+        "Keep", "100%", "125%", "150%", "175%", "200%", "225%", "250%"
+    ];
+    in-out property <int> remote-display-dpi-index: 3;
+    in-out property <bool> remote-display-use-virtual: true;
+    in-out property <string> remote-display-device-filter: "";
     in-out property <bool> trusted-devices-only: false;
     in-out property <bool> trusted-devices-open: false;
     in property <[TrustedDeviceEntry]> trusted-devices;
@@ -3705,6 +3732,80 @@ export component MainWindow inherits Window {
                                         ? UiStrings.repair-service : UiStrings.install-service;
                                     enabled: !root.portable-service-installing;
                                     clicked => { root.open-portable-service(); }
+                                }
+                            }
+                        }
+                        if root.remote-display-setting-available: SettingsGroup {
+                            title: UiStrings.remote-display-title;
+                            rows: 5 + (root.remote-display-preset-index == 5 ? 1 : 0);
+                            SettingsToggleRow {
+                                label: UiStrings.remote-display-auto-apply;
+                                checked <=> root.remote-display-auto-apply;
+                            }
+                            SettingsRow {
+                                label: UiStrings.remote-display-preset;
+                                label-reserve: rd-preset-select.width + 28px;
+                                enabled: root.remote-display-auto-apply;
+                                rd-preset-select := SettingsSelect {
+                                    x: parent.width - self.width - 12px; y: 4px; width: 228px;
+                                    accessible-label: UiStrings.remote-display-preset;
+                                    model: root.remote-display-preset-options;
+                                    current-index <=> root.remote-display-preset-index;
+                                    enabled: root.remote-display-auto-apply;
+                                }
+                            }
+                            if root.remote-display-preset-index == 5: SettingsRow {
+                                label: UiStrings.remote-display-custom-size;
+                                label-reserve: 204px;
+                                enabled: root.remote-display-auto-apply;
+                                RoundedLineEdit {
+                                    x: parent.width - 196px; y: 4px; width: 84px; height: 28px;
+                                    tint-opacity: 0.25;
+                                    text <=> root.remote-display-custom-width;
+                                    enabled: root.remote-display-auto-apply;
+                                    placeholder-text: "2388";
+                                }
+                                Text {
+                                    x: parent.width - 108px; y: 0px; width: 12px; height: parent.height;
+                                    text: "×"; font-size: 12px; color: #34445a;
+                                    horizontal-alignment: center; vertical-alignment: center;
+                                }
+                                RoundedLineEdit {
+                                    x: parent.width - 96px; y: 4px; width: 84px; height: 28px;
+                                    tint-opacity: 0.25;
+                                    text <=> root.remote-display-custom-height;
+                                    enabled: root.remote-display-auto-apply;
+                                    placeholder-text: "1668";
+                                }
+                            }
+                            SettingsRow {
+                                label: UiStrings.remote-display-dpi;
+                                label-reserve: rd-dpi-select.width + 28px;
+                                enabled: root.remote-display-auto-apply;
+                                rd-dpi-select := SettingsSelect {
+                                    x: parent.width - self.width - 12px; y: 4px; width: 140px;
+                                    accessible-label: UiStrings.remote-display-dpi;
+                                    model: root.remote-display-dpi-options;
+                                    current-index <=> root.remote-display-dpi-index;
+                                    enabled: root.remote-display-auto-apply;
+                                }
+                            }
+                            SettingsToggleRow {
+                                label: UiStrings.remote-display-virtual;
+                                checked <=> root.remote-display-use-virtual;
+                                enabled: root.remote-display-auto-apply;
+                            }
+                            SettingsRow {
+                                label: UiStrings.remote-display-device-filter;
+                                label-reserve: 204px;
+                                divider: false;
+                                enabled: root.remote-display-auto-apply;
+                                RoundedLineEdit {
+                                    x: parent.width - 196px; y: 4px; width: 184px; height: 28px;
+                                    tint-opacity: 0.25;
+                                    text <=> root.remote-display-device-filter;
+                                    enabled: root.remote-display-auto-apply;
+                                    placeholder-text: UiStrings.remote-display-device-filter-hint;
                                 }
                             }
                         }

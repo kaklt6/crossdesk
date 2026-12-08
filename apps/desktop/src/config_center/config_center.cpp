@@ -306,6 +306,26 @@ int ConfigCenter::Load(LoadMode mode) {
   auto_virtual_display_.store(ini_->GetBoolValue(section_, "auto_virtual_display", true));
   macos_immersive_fullscreen_.store(ini_->GetBoolValue(section_, "macos_immersive_fullscreen", true));
 #endif
+#ifdef _WIN32
+  remote_display_auto_apply_.store(
+      ini_->GetBoolValue(section_, "remote_display_auto_apply", true));
+  remote_display_width_.store(std::clamp(
+      static_cast<int>(ini_->GetLongValue(section_, "remote_display_width", 2388)),
+      640, 7680));
+  remote_display_height_.store(std::clamp(
+      static_cast<int>(ini_->GetLongValue(section_, "remote_display_height", 1668)),
+      480, 4320));
+  remote_display_dpi_scale_.store(std::clamp(
+      static_cast<int>(ini_->GetLongValue(section_, "remote_display_dpi_scale", 150)),
+      0, 250));
+  remote_display_use_virtual_.store(
+      ini_->GetBoolValue(section_, "remote_display_use_virtual", true));
+  {
+    std::lock_guard<std::mutex> lock(remote_display_filter_mutex_);
+    const char* filter = ini_->GetValue(section_, "remote_display_device_filter", "");
+    remote_display_device_filter_ = filter ? filter : "";
+  }
+#endif
 #if defined(_WIN32) || defined(__APPLE__)
   // Older versions allowed both switches to be set. Display-off took precedence.
   // Preserve the saved mode even if it is unavailable on this architecture.
@@ -478,6 +498,23 @@ int ConfigCenter::Save() {
   ini_->SetBoolValue(section_, "auto_virtual_display", auto_virtual_display_.load());
   ini_->SetBoolValue(section_, "macos_immersive_fullscreen", macos_immersive_fullscreen_.load());
 #endif
+#ifdef _WIN32
+  ini_->SetBoolValue(section_, "remote_display_auto_apply",
+                     remote_display_auto_apply_.load());
+  ini_->SetLongValue(section_, "remote_display_width",
+                     remote_display_width_.load());
+  ini_->SetLongValue(section_, "remote_display_height",
+                     remote_display_height_.load());
+  ini_->SetLongValue(section_, "remote_display_dpi_scale",
+                     remote_display_dpi_scale_.load());
+  ini_->SetBoolValue(section_, "remote_display_use_virtual",
+                     remote_display_use_virtual_.load());
+  {
+    std::lock_guard<std::mutex> lock(remote_display_filter_mutex_);
+    ini_->SetValue(section_, "remote_display_device_filter",
+                   remote_display_device_filter_.c_str());
+  }
+#endif
 #if defined(_WIN32) || defined(__APPLE__)
   const auto privacy_mode = GetPrivacyScreenMode();
   ini_->SetBoolValue(section_, "privacy_black_screen", privacy_mode == PrivacyScreenMode::black);
@@ -538,6 +575,23 @@ std::string ConfigCenter::ExportSharedHostConfig(std::optional<bool> ip_only,
   host.SetLongValue(section_, "video_encode_format", static_cast<long>(video_encode_format_));
   host.SetBoolValue(section_, "trusted_devices_only", trusted_devices_only_.load());
   host.SetBoolValue(section_, "lock_on_disconnect", lock_on_disconnect_.load());
+#ifdef _WIN32
+  host.SetBoolValue(section_, "remote_display_auto_apply",
+                    remote_display_auto_apply_.load());
+  host.SetLongValue(section_, "remote_display_width",
+                    remote_display_width_.load());
+  host.SetLongValue(section_, "remote_display_height",
+                    remote_display_height_.load());
+  host.SetLongValue(section_, "remote_display_dpi_scale",
+                    remote_display_dpi_scale_.load());
+  host.SetBoolValue(section_, "remote_display_use_virtual",
+                    remote_display_use_virtual_.load());
+  {
+    std::lock_guard<std::mutex> lock(remote_display_filter_mutex_);
+    host.SetValue(section_, "remote_display_device_filter",
+                  remote_display_device_filter_.c_str());
+  }
+#endif
   host.SetBoolValue(section_, "enable_privacy_screen", false);
   host.SetBoolValue(section_, "save_remote_previews", false);
   host.SetBoolValue(section_, "enable_ip_direct", enable_ip.value_or(enable_ip_direct_));
@@ -582,6 +636,27 @@ int ConfigCenter::ApplySharedHostConfig(const std::string& contents, bool* save_
       kDefaultDisableReceiverPaddingProbing);
   const bool trusted = host.GetBoolValue(section_, "trusted_devices_only", false);
   const bool lock = host.GetBoolValue(section_, "lock_on_disconnect", lock_on_disconnect_.load());
+#ifdef _WIN32
+  const bool rd_auto = host.GetBoolValue(
+      section_, "remote_display_auto_apply", remote_display_auto_apply_.load());
+  const int rd_w = std::clamp(
+      static_cast<int>(host.GetLongValue(section_, "remote_display_width",
+                                          remote_display_width_.load())),
+      640, 7680);
+  const int rd_h = std::clamp(
+      static_cast<int>(host.GetLongValue(section_, "remote_display_height",
+                                          remote_display_height_.load())),
+      480, 4320);
+  const int rd_dpi = std::clamp(
+      static_cast<int>(host.GetLongValue(section_, "remote_display_dpi_scale",
+                                          remote_display_dpi_scale_.load())),
+      0, 250);
+  const bool rd_virtual = host.GetBoolValue(
+      section_, "remote_display_use_virtual", remote_display_use_virtual_.load());
+  const char* rd_filter_raw =
+      host.GetValue(section_, "remote_display_device_filter", "");
+  const std::string rd_filter = rd_filter_raw ? rd_filter_raw : "";
+#endif
   MiniRtcSignalServerAddress address{};
   if (!IsValidTurnModeValue(turn) || !format ||
       (self_hosted && (port < 1 || port > 65535 ||
@@ -606,7 +681,16 @@ int ConfigCenter::ApplySharedHostConfig(const std::string& contents, bool* save_
                    {"disable_receiver_padding_probing",
                     disable_receiver_padding_probing ? "true" : "false"},
                    {"trusted_devices_only", trusted ? "true" : "false"},
-                   {"lock_on_disconnect", lock ? "true" : "false"}}) != 0) {
+                   {"lock_on_disconnect", lock ? "true" : "false"},
+#ifdef _WIN32
+                   {"remote_display_auto_apply", rd_auto ? "true" : "false"},
+                   {"remote_display_width", std::to_string(rd_w)},
+                   {"remote_display_height", std::to_string(rd_h)},
+                   {"remote_display_dpi_scale", std::to_string(rd_dpi)},
+                   {"remote_display_use_virtual", rd_virtual ? "true" : "false"},
+                   {"remote_display_device_filter", rd_filter},
+#endif
+                  }) != 0) {
 #ifdef _WIN32
     if (old_proxy.credential != proxy.credential) RemoveProxyPassword(proxy, directory);
 #endif
@@ -630,6 +714,17 @@ int ConfigCenter::ApplySharedHostConfig(const std::string& contents, bool* save_
   video_encode_format_ = *format;
   trusted_devices_only_.store(trusted);
   lock_on_disconnect_.store(lock);
+#ifdef _WIN32
+  remote_display_auto_apply_.store(rd_auto);
+  remote_display_width_.store(rd_w);
+  remote_display_height_.store(rd_h);
+  remote_display_dpi_scale_.store(rd_dpi);
+  remote_display_use_virtual_.store(rd_virtual);
+  {
+    std::lock_guard<std::mutex> lock_filter(remote_display_filter_mutex_);
+    remote_display_device_filter_ = rd_filter;
+  }
+#endif
   return 0;
 }
 
@@ -1008,6 +1103,63 @@ int ConfigCenter::SetPrivacyScreenMode(PrivacyScreenMode mode) {
     return -1;
   privacy_screen_mode_.store(mode);
   return 0;
+}
+#endif
+
+#ifdef _WIN32
+int ConfigCenter::SetRemoteDisplayAutoApply(bool enabled) {
+  if (remote_display_auto_apply_.load() == enabled) return 0;
+  if (StoreValues({{"remote_display_auto_apply", enabled ? "true" : "false"}}) != 0)
+    return -1;
+  remote_display_auto_apply_.store(enabled);
+  return 0;
+}
+
+int ConfigCenter::SetRemoteDisplayResolution(int width, int height) {
+  width = std::clamp(width, 640, 7680);
+  height = std::clamp(height, 480, 4320);
+  if (remote_display_width_.load() == width &&
+      remote_display_height_.load() == height)
+    return 0;
+  if (StoreValues({{"remote_display_width", std::to_string(width)},
+                   {"remote_display_height", std::to_string(height)}}) != 0)
+    return -1;
+  remote_display_width_.store(width);
+  remote_display_height_.store(height);
+  return 0;
+}
+
+int ConfigCenter::SetRemoteDisplayDpiScale(int dpi_scale) {
+  dpi_scale = std::clamp(dpi_scale, 0, 250);
+  if (remote_display_dpi_scale_.load() == dpi_scale) return 0;
+  if (StoreValues({{"remote_display_dpi_scale", std::to_string(dpi_scale)}}) != 0)
+    return -1;
+  remote_display_dpi_scale_.store(dpi_scale);
+  return 0;
+}
+
+int ConfigCenter::SetRemoteDisplayUseVirtual(bool enabled) {
+  if (remote_display_use_virtual_.load() == enabled) return 0;
+  if (StoreValues({{"remote_display_use_virtual", enabled ? "true" : "false"}}) != 0)
+    return -1;
+  remote_display_use_virtual_.store(enabled);
+  return 0;
+}
+
+int ConfigCenter::SetRemoteDisplayDeviceFilter(const std::string& filter) {
+  {
+    std::lock_guard<std::mutex> lock(remote_display_filter_mutex_);
+    if (remote_display_device_filter_ == filter) return 0;
+  }
+  if (StoreValues({{"remote_display_device_filter", filter}}) != 0) return -1;
+  std::lock_guard<std::mutex> lock(remote_display_filter_mutex_);
+  remote_display_device_filter_ = filter;
+  return 0;
+}
+
+std::string ConfigCenter::GetRemoteDisplayDeviceFilter() const {
+  std::lock_guard<std::mutex> lock(remote_display_filter_mutex_);
+  return remote_display_device_filter_;
 }
 #endif
 

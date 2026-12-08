@@ -327,6 +327,9 @@ void GuiRuntime::HandleScreenLock() {
     return;
   // Restore while the interactive desktop is still available. This forced
   // path does not reacquire connection_status_mutex_.
+#ifdef _WIN32
+  remote_display_profile_.Restore();
+#endif
   RestoreHostDisplayResolutions(true);
 #if defined(_WIN32) || defined(__APPLE__) || (defined(__linux__) && !defined(__OHOS__))
   if (LockScreen()) LOG_INFO("Requested screen lock after last controller disconnected");
