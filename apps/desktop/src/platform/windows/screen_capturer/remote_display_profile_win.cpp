@@ -11,6 +11,7 @@
 #include <cstring>
 #include <string>
 #include <thread>
+#include <unordered_set>
 #include <vector>
 
 #include "../privacy/privacy_cursor_process.h"
@@ -228,10 +229,12 @@ bool SupportsPhysicalResolution(const std::wstring& device_name,
   return false;
 }
 
-void RefitMaximizedWindowsToWorkArea() {
+void RefitMaximizedWindowsToWorkArea(std::unordered_set<HWND>* refitted) {
   EnumWindows(
-      [](HWND hwnd, LPARAM) -> BOOL {
+      [](HWND hwnd, LPARAM context) -> BOOL {
+        auto* seen = reinterpret_cast<std::unordered_set<HWND>*>(context);
         if (!IsWindowVisible(hwnd) || !IsZoomed(hwnd)) {
+          if (seen) seen->erase(hwnd);
           return TRUE;
         }
         const LONG style = GetWindowLongW(hwnd, GWL_STYLE);
@@ -248,19 +251,27 @@ void RefitMaximizedWindowsToWorkArea() {
         if (EqualRect(&monitor.rcWork, &monitor.rcMonitor)) {
           return TRUE;
         }
-        if (rect.bottom > monitor.rcWork.bottom + 12 ||
-            rect.top < monitor.rcWork.top - 12 ||
-            rect.left < monitor.rcWork.left - 12 ||
-            rect.right > monitor.rcWork.right + 12) {
-          SetWindowPos(hwnd, nullptr, monitor.rcWork.left, monitor.rcWork.top,
-                       monitor.rcWork.right - monitor.rcWork.left,
-                       monitor.rcWork.bottom - monitor.rcWork.top,
-                       SWP_ASYNCWINDOWPOS | SWP_NOACTIVATE | SWP_NOZORDER |
-                           SWP_NOOWNERZORDER);
+        // Account for up to ~16 px invisible DWM resize border at 175% DPI.
+        if (rect.bottom > monitor.rcWork.bottom + 24 ||
+            rect.top < monitor.rcWork.top - 24 ||
+            rect.left < monitor.rcWork.left - 24 ||
+            rect.right > monitor.rcWork.right + 24) {
+          if (seen && !seen->insert(hwnd).second) {
+            return TRUE;
+          }
+          LOG_INFO(
+              "Remote display guard: refitting maximized window "
+              "rect=({},{},{},{}) work=({},{},{},{})",
+              rect.left, rect.top, rect.right, rect.bottom,
+              monitor.rcWork.left, monitor.rcWork.top,
+              monitor.rcWork.right, monitor.rcWork.bottom);
+          ShowWindowAsync(hwnd, SW_RESTORE);
+          Sleep(60);
+          ShowWindowAsync(hwnd, SW_MAXIMIZE);
         }
         return TRUE;
       },
-      0);
+      reinterpret_cast<LPARAM>(refitted));
 }
 
 }  // namespace
@@ -532,8 +543,10 @@ int RunWindowsRemoteDisplayGuard(int argc, char** argv) {
     }
   }
 
+  SendNotifyMessageW(HWND_BROADCAST, WM_SETTINGCHANGE, SPI_SETWORKAREA, 0);
   Sleep(250);
-  RefitMaximizedWindowsToWorkArea();
+  std::unordered_set<HWND> refitted_windows;
+  RefitMaximizedWindowsToWorkArea(&refitted_windows);
 
   DWORD result = ERROR_SUCCESS;
   bool announced = false;
@@ -569,7 +582,7 @@ int RunWindowsRemoteDisplayGuard(int argc, char** argv) {
       announced = true;
     }
     if (++refit_ticks % 5 == 0) {
-      RefitMaximizedWindowsToWorkArea();
+      RefitMaximizedWindowsToWorkArea(&refitted_windows);
     }
   } while (WaitForMultipleObjects(2, watched, FALSE, 100) == WAIT_TIMEOUT);
 
