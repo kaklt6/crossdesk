@@ -107,7 +107,7 @@ struct MobileSessionPreferences: Codable {
     private static let mouseBarCenterKey = "crossdesk.mobile.manual-mouse-bar-center"
 
     var mouseControlMode = MouseControlMode.relative
-    var virtualMouseVisible = true
+    var virtualMouseVisible = false
     // Older profiles have no placement and use the default control positions.
     var statusOrbPlacement: OrbPlacement?
     var manualMouseBarCenter: CGPoint?
@@ -131,7 +131,7 @@ struct MobileSessionPreferences: Codable {
     var nativeTouch = false
     var videoAdaptationPolicy = VideoAdaptationPolicy.qualityPriority
     var savedVideoQuality = -1
-    var savedVideoRate = 30
+    var savedVideoRate = 120
 
     static var global: Self {
         let defaults = UserDefaults.standard
@@ -144,7 +144,7 @@ struct MobileSessionPreferences: Codable {
         }
         let rate = defaults.integer(forKey: "crossdesk.mobile.video-frame-rate")
         return Self(mouseControlMode: .saved,
-                    virtualMouseVisible: defaults.object(forKey: "crossdesk.mobile.virtual-mouse-visible") as? Bool ?? true,
+                    virtualMouseVisible: defaults.object(forKey: "crossdesk.mobile.virtual-mouse-visible") as? Bool ?? false,
                     statusOrbPlacement: orbPlacement,
                     manualMouseBarCenter: mouseBarCenter,
                     storedMouseBarFollowsPointer: defaults.object(forKey: "crossdesk.mobile.mouse-bar-follows-pointer") as? Bool,
@@ -154,7 +154,7 @@ struct MobileSessionPreferences: Codable {
                     nativeTouch: defaults.bool(forKey: "crossdesk.mobile.native-touch"),
                     videoAdaptationPolicy: .saved,
                     savedVideoQuality: defaults.object(forKey: "crossdesk.mobile.video-quality") as? Int ?? -1,
-                    savedVideoRate: RemoteVideoSettings.frameRates.contains(rate) ? rate : 30)
+                    savedVideoRate: RemoteVideoSettings.frameRates.contains(rate) ? rate : 120)
     }
 
     func saveGlobal() {

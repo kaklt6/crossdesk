@@ -86,8 +86,7 @@ struct RemoteSessionView: View {
     @State private var statusOrbDragTranslation: CGSize?
 
     var body: some View {
-        let isPhone = UIDevice.current.userInterfaceIdiom == .phone
-        let videoEdges: Edge.Set = hasVerticalSystemBar ? .all : (isPhone ? .bottom : [])
+        let videoEdges: Edge.Set = .all
         let lift = keyboardLift
         let mouseLayout = virtualMouseLayout(keyboardLift: lift)
         ZStack {
@@ -251,8 +250,8 @@ struct RemoteSessionView: View {
             }
         }
         .onPreferenceChange(PrivacyControlFrames.self) { privacyControlFrames = $0 }
-        .statusBarHidden(isPhone || hasVerticalSystemBar)
-        .persistentSystemOverlays(isPhone ? .hidden : .automatic)
+        .statusBarHidden(true)
+        .persistentSystemOverlays(.hidden)
         .alert(NSLocalizedString("升级提示", comment: ""), isPresented: Binding(
             get: { !session.privacyScreen.unlockNotice && session.remoteUpdateMessage != nil },
             set: { if !$0 && !session.privacyScreen.unlockNotice { session.dismissRemoteUpdate() } }

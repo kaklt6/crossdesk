@@ -359,9 +359,18 @@ jobs:
           ditto -c -k --sequesterRsrc --keepParent "${PACKAGE_DIR}" "${PACKAGE_FILE}"
           echo "PACKAGE_FILE=${PACKAGE_FILE}" >> "${GITHUB_ENV}"
 
+          IPA_STAGE="${RUNNER_TEMP}/ipa-stage"
+          IPA_FILE="${GITHUB_WORKSPACE}/CrossDeskMobile-${VERSION_NUM}-unsigned.ipa"
+          mkdir -p "${IPA_STAGE}/Payload"
+          cp -R "${APP_PATH}" "${IPA_STAGE}/Payload/"
+          (cd "${IPA_STAGE}" && zip -qry "${IPA_FILE}" Payload)
+          echo "IPA_FILE=${IPA_FILE}" >> "${GITHUB_ENV}"
+
       - name: Upload build artifact
         uses: actions/upload-artifact@v6
         with:
           name: crossdesk-ios-arm64-unsigned-${{ env.VERSION_NUM }}
-          path: ${{ env.PACKAGE_FILE }}
+          path: |
+            ${{ env.PACKAGE_FILE }}
+            ${{ env.IPA_FILE }}
           if-no-files-found: error
