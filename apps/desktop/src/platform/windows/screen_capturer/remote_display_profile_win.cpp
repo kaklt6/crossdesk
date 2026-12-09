@@ -568,7 +568,7 @@ int RunWindowsRemoteDisplayGuard(int argc, char** argv) {
       }
       announced = true;
     }
-    if (refit_ticks < 6 && ++refit_ticks == 6) {
+    if (++refit_ticks % 5 == 0) {
       RefitMaximizedWindowsToWorkArea();
     }
   } while (WaitForMultipleObjects(2, watched, FALSE, 100) == WAIT_TIMEOUT);

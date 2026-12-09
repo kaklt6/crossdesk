@@ -20,6 +20,7 @@
 #include "libyuv.h"
 #include "rd_log.h"
 #include "windows_thread_dpi.h"
+#include "../virtual_display/parsec_vdd_win.h"
 #include "../virtual_display/usbmmidd_virtual_display.h"
 
 namespace crossdesk {
@@ -367,6 +368,19 @@ bool ScreenCapturerDxgi::CreateDuplicationForMonitor(int monitor_index) {
       SUCCEEDED(outputs_[monitor_index]->GetDesc(&output_desc));
   software_cursor_output_ =
       has_output_desc && IsUsbmmiddDisplayDevice(output_desc.DeviceName);
+  saw_hardware_pointer_ = false;
+  if (has_output_desc && !software_cursor_output_) {
+    for (DWORD i = 0; i < 64; ++i) {
+      DISPLAY_DEVICEW dd{};
+      dd.cb = sizeof(dd);
+      if (!EnumDisplayDevicesW(nullptr, i, &dd, 0)) break;
+      if (_wcsicmp(dd.DeviceName, output_desc.DeviceName) == 0 &&
+          IsParsecVddAdapter(dd.DeviceString, dd.DeviceID)) {
+        saw_hardware_pointer_ = true;
+        break;
+      }
+    }
+  }
   int refresh_hz = 0;
   if (has_output_desc) {
     DEVMODEW display_mode{};
@@ -378,7 +392,11 @@ bool ScreenCapturerDxgi::CreateDuplicationForMonitor(int monitor_index) {
     }
   }
   display_refresh_hz_.store(refresh_hz, std::memory_order_relaxed);
-  separate_pointer_visible_.reset();
+  if (saw_hardware_pointer_) {
+    separate_pointer_visible_ = true;
+  } else {
+    separate_pointer_visible_.reset();
+  }
   last_logged_cursor_embedding_ = -1;
   LOG_INFO("DXGI: duplication ready, monitor={}, rotation={}, refresh_hz={}, "
            "adapter='{}'",
@@ -886,8 +904,14 @@ void ScreenCapturerDxgi::CaptureLoop() {
     }
     acquire_failures = 0;
 
-    if (frame_info.LastMouseUpdateTime.QuadPart != 0)
-      separate_pointer_visible_ = frame_info.PointerPosition.Visible != FALSE;
+    if (frame_info.LastMouseUpdateTime.QuadPart != 0) {
+      if (frame_info.PointerPosition.Visible != FALSE) {
+        saw_hardware_pointer_ = true;
+        separate_pointer_visible_ = true;
+      } else {
+        separate_pointer_visible_ = saw_hardware_pointer_;
+      }
+    }
 
     // A successful acquire can contain only a cursor update. It is not a new
     // desktop image; in particular, do not seed a newly rebuilt capture with
