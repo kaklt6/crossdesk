@@ -1,6 +1,7 @@
 #include "keyboard_capturer.h"
 
 #include <algorithm>
+#include <chrono>
 #include <string>
 #include <vector>
 
@@ -61,6 +62,150 @@ int SideSpecificKey(int vk, UINT scan, bool extended) {
   }
   return vk;
 }
+
+bool IsModifierKeyCode(int vk) {
+  switch (vk) {
+    case VK_SHIFT:
+    case VK_LSHIFT:
+    case VK_RSHIFT:
+    case VK_CONTROL:
+    case VK_LCONTROL:
+    case VK_RCONTROL:
+    case VK_MENU:
+    case VK_LMENU:
+    case VK_RMENU:
+    case VK_LWIN:
+    case VK_RWIN:
+      return true;
+    default:
+      return false;
+  }
+}
+
+bool IsRepeatableRemoteKey(int vk) {
+  if ((vk >= '0' && vk <= '9') || (vk >= 'A' && vk <= 'Z')) return true;
+  if (vk >= VK_NUMPAD0 && vk <= VK_DIVIDE) return true;
+  if ((vk >= VK_OEM_1 && vk <= VK_OEM_8) || vk == VK_OEM_102) return true;
+  switch (vk) {
+    case VK_LEFT:
+    case VK_UP:
+    case VK_RIGHT:
+    case VK_DOWN:
+    case VK_BACK:
+    case VK_DELETE:
+    case VK_SPACE:
+    case VK_TAB:
+    case VK_RETURN:
+    case VK_PRIOR:
+    case VK_NEXT:
+    case VK_HOME:
+    case VK_END:
+      return true;
+    default:
+      return false;
+  }
+}
+
+// iOS/iPadOS physical keyboard input delivers key-down and key-up edges without
+// repeating while held. Synthesize Windows-standard auto-repeat (400 ms delay,
+// ~28 Hz repeat) until key-up, and suppress if the client sends its own repeats.
+class RemoteKeyRepeater {
+ public:
+  static RemoteKeyRepeater& Instance() {
+    static RemoteKeyRepeater instance;
+    return instance;
+  }
+
+  void OnKey(int key_code, bool is_down, uint32_t scan_code, bool extended) {
+    std::lock_guard lock(mutex_);
+    if (!is_down) {
+      if (active_ && vk_ == key_code) {
+        active_ = false;
+        ++generation_;
+        cv_.notify_one();
+      }
+      return;
+    }
+    if (!IsRepeatableRemoteKey(key_code)) {
+      if (!IsModifierKeyCode(key_code) && active_) {
+        active_ = false;
+        ++generation_;
+        cv_.notify_one();
+      }
+      return;
+    }
+    if (active_ && vk_ == key_code && scan_ == scan_code &&
+        extended_ == extended) {
+      // Client already emits its own repeat key-down events (e.g. desktop).
+      active_ = false;
+      ++generation_;
+      cv_.notify_one();
+      return;
+    }
+    active_ = true;
+    vk_ = key_code;
+    scan_ = scan_code;
+    extended_ = extended;
+    repeat_count_ = 0;
+    ++generation_;
+    next_fire_ = std::chrono::steady_clock::now() + std::chrono::milliseconds(400);
+    cv_.notify_one();
+  }
+
+ private:
+  RemoteKeyRepeater() : worker_([this] { Run(); }) {}
+  ~RemoteKeyRepeater() {
+    {
+      std::lock_guard lock(mutex_);
+      stopping_ = true;
+      active_ = false;
+      ++generation_;
+    }
+    cv_.notify_one();
+    if (worker_.joinable()) worker_.join();
+  }
+
+  void Run() {
+    std::unique_lock lock(mutex_);
+    while (!stopping_) {
+      if (!active_) {
+        cv_.wait(lock, [this] { return stopping_ || active_; });
+        continue;
+      }
+      const auto fire_at = next_fire_;
+      const uint64_t gen = generation_;
+      cv_.wait_until(lock, fire_at,
+                    [this, gen] { return stopping_ || !active_ || generation_ != gen; });
+      if (stopping_) break;
+      if (!active_ || generation_ != gen) continue;
+      if (repeat_count_ >= 280) {
+        active_ = false;
+        continue;
+      }
+      ++repeat_count_;
+      next_fire_ = std::chrono::steady_clock::now() + std::chrono::milliseconds(35);
+      const int vk = vk_;
+      const uint32_t scan = scan_;
+      const bool extended = extended_;
+      lock.unlock();
+      const INPUT input = BuildWindowsKeyboardInput(vk, true, scan, extended);
+      SendInputOnUserDesktop(input);
+      lock.lock();
+    }
+  }
+
+  std::mutex mutex_;
+  std::condition_variable cv_;
+  bool stopping_ = false;
+  bool active_ = false;
+  int vk_ = 0;
+  uint32_t scan_ = 0;
+  bool extended_ = false;
+  int repeat_count_ = 0;
+  uint64_t generation_ = 0;
+  std::chrono::steady_clock::time_point next_fire_{};
+  std::thread worker_;
+};
 
 }  // namespace
 
@@ -572,6 +717,9 @@ int PlatformKeyboardCapturer::SendKeyboardCommand(int key_code, bool is_down,
 
   const UINT sent = SendInputOnUserDesktop(input);
   if (sent != 1) {
+    if (!is_down) {
+      RemoteKeyRepeater::Instance().OnKey(key_code, false, scan_code, extended);
+    }
     const DWORD error = GetLastError();
     LOG_WARN("SendInput failed for key_code={}, is_down={}, err={}", key_code,
              is_down, error);
@@ -579,6 +727,7 @@ int PlatformKeyboardCapturer::SendKeyboardCommand(int key_code, bool is_down,
     return -1;
   }
 
+  RemoteKeyRepeater::Instance().OnKey(key_code, is_down, scan_code, extended);
   return 0;
 }
 

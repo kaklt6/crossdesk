@@ -261,7 +261,7 @@ class ConfigCenter {
   std::atomic<bool> remote_display_auto_apply_{true};
   std::atomic<int> remote_display_width_{2388};
   std::atomic<int> remote_display_height_{1580};
-  std::atomic<int> remote_display_dpi_scale_{150};
+  std::atomic<int> remote_display_dpi_scale_{175};
   std::atomic<bool> remote_display_use_virtual_{true};
   mutable std::mutex remote_display_filter_mutex_;
   std::string remote_display_device_filter_;

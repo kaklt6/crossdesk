@@ -228,6 +228,41 @@ bool SupportsPhysicalResolution(const std::wstring& device_name,
   return false;
 }
 
+void RefitMaximizedWindowsToWorkArea() {
+  EnumWindows(
+      [](HWND hwnd, LPARAM) -> BOOL {
+        if (!IsWindowVisible(hwnd) || !IsZoomed(hwnd)) {
+          return TRUE;
+        }
+        const LONG style = GetWindowLongW(hwnd, GWL_STYLE);
+        if (!(style & WS_THICKFRAME) || (style & WS_POPUP)) {
+          return TRUE;
+        }
+        RECT rect{};
+        MONITORINFO monitor{sizeof(monitor)};
+        if (!GetWindowRect(hwnd, &rect) ||
+            !GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST),
+                             &monitor)) {
+          return TRUE;
+        }
+        if (EqualRect(&monitor.rcWork, &monitor.rcMonitor)) {
+          return TRUE;
+        }
+        if (rect.bottom > monitor.rcWork.bottom + 12 ||
+            rect.top < monitor.rcWork.top - 12 ||
+            rect.left < monitor.rcWork.left - 12 ||
+            rect.right > monitor.rcWork.right + 12) {
+          SetWindowPos(hwnd, nullptr, monitor.rcWork.left, monitor.rcWork.top,
+                       monitor.rcWork.right - monitor.rcWork.left,
+                       monitor.rcWork.bottom - monitor.rcWork.top,
+                       SWP_ASYNCWINDOWPOS | SWP_NOACTIVATE | SWP_NOZORDER |
+                           SWP_NOOWNERZORDER);
+        }
+        return TRUE;
+      },
+      0);
+}
+
 }  // namespace
 
 int RunWindowsRemoteDisplayGuard(int argc, char** argv) {
@@ -243,7 +278,7 @@ int RunWindowsRemoteDisplayGuard(int argc, char** argv) {
   }
   const int target_width = std::clamp(ParseIntArg(argv[5], 2388), 640, 7680);
   const int target_height = std::clamp(ParseIntArg(argv[6], 1580), 480, 4320);
-  const int target_dpi = ParseIntArg(argv[7], 150);
+  const int target_dpi = ParseIntArg(argv[7], 175);
 
   ScopedHandle owner{
       CreateMutexW(nullptr, TRUE, L"Local\\CrossDesk.RemoteDisplayProfile")};
@@ -480,7 +515,7 @@ int RunWindowsRemoteDisplayGuard(int argc, char** argv) {
            using_parsec ? "ParsecVDD" : "usbmmidd",
            source.width, source.height, applied_hz);
 
-  // Apply system DPI scaling (e.g., 150%) on the isolated virtual source.
+  // Apply system DPI scaling (e.g., 175%) on the isolated virtual source.
   if (target_dpi > 0) {
     for (int attempt = 0; attempt < 15; ++attempt) {
       DisplayLayoutSnapshot settled;
@@ -497,9 +532,13 @@ int RunWindowsRemoteDisplayGuard(int argc, char** argv) {
     }
   }
 
+  Sleep(250);
+  RefitMaximizedWindowsToWorkArea();
+
   DWORD result = ERROR_SUCCESS;
   bool announced = false;
   int invalid_ticks = 0;
+  int refit_ticks = 0;
   do {
     const bool read_ok = active.Read();
     const bool valid_topology =
@@ -528,6 +567,9 @@ int RunWindowsRemoteDisplayGuard(int argc, char** argv) {
         break;
       }
       announced = true;
+    }
+    if (refit_ticks < 6 && ++refit_ticks == 6) {
+      RefitMaximizedWindowsToWorkArea();
     }
   } while (WaitForMultipleObjects(2, watched, FALSE, 100) == WAIT_TIMEOUT);
 

@@ -316,7 +316,7 @@ int ConfigCenter::Load(LoadMode mode) {
       static_cast<int>(ini_->GetLongValue(section_, "remote_display_height", 1580)),
       480, 4320));
   remote_display_dpi_scale_.store(std::clamp(
-      static_cast<int>(ini_->GetLongValue(section_, "remote_display_dpi_scale", 150)),
+      static_cast<int>(ini_->GetLongValue(section_, "remote_display_dpi_scale", 175)),
       0, 250));
   remote_display_use_virtual_.store(
       ini_->GetBoolValue(section_, "remote_display_use_virtual", true));
