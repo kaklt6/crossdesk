@@ -6,6 +6,9 @@
 
 #include "remote_display_profile_win.h"
 
+#include <Windows.h>
+#include <shellapi.h>
+
 #include <algorithm>
 #include <charconv>
 #include <cstring>
@@ -230,6 +233,40 @@ bool SupportsPhysicalResolution(const std::wstring& device_name,
 }
 
 void RefitMaximizedWindowsToWorkArea(std::unordered_set<HWND>* refitted) {
+  HWND tray = FindWindowW(L"Shell_TrayWnd", nullptr);
+  RECT tray_rect{};
+  const bool tray_visible = tray && IsWindowVisible(tray) && GetWindowRect(tray, &tray_rect);
+  APPBARDATA abd{};
+  abd.cbSize = sizeof(abd);
+  const bool auto_hide = (SHAppBarMessage(ABM_GETSTATE, &abd) & ABS_AUTOHIDE) != 0;
+
+  if (tray_visible && !auto_hide) {
+    if ((GetWindowLongW(tray, GWL_EXSTYLE) & WS_EX_TOPMOST) == 0) {
+      SetWindowPos(tray, HWND_TOPMOST, 0, 0, 0, 0,
+                   SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    }
+    HMONITOR tray_mon = MonitorFromWindow(tray, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO mi{sizeof(mi)};
+    if (tray_mon && GetMonitorInfoW(tray_mon, &mi) &&
+        EqualRect(&mi.rcWork, &mi.rcMonitor)) {
+      RECT work = mi.rcMonitor;
+      const int tray_h = tray_rect.bottom - tray_rect.top;
+      const int tray_w = tray_rect.right - tray_rect.left;
+      if (tray_h > 0 && tray_h < 220 && tray_rect.bottom >= mi.rcMonitor.bottom - 4) {
+        work.bottom = tray_rect.top;
+      } else if (tray_h > 0 && tray_h < 220 && tray_rect.top <= mi.rcMonitor.top + 4) {
+        work.top = tray_rect.bottom;
+      } else if (tray_w > 0 && tray_w < 300 && tray_rect.left <= mi.rcMonitor.left + 4) {
+        work.left = tray_rect.right;
+      } else if (tray_w > 0 && tray_w < 300 && tray_rect.right >= mi.rcMonitor.right - 4) {
+        work.right = tray_rect.left;
+      }
+      if (!EqualRect(&work, &mi.rcMonitor)) {
+        SystemParametersInfoW(SPI_SETWORKAREA, 0, &work, SPIF_SENDCHANGE);
+      }
+    }
+  }
+
   EnumWindows(
       [](HWND hwnd, LPARAM context) -> BOOL {
         auto* seen = reinterpret_cast<std::unordered_set<HWND>*>(context);
@@ -259,12 +296,6 @@ void RefitMaximizedWindowsToWorkArea(std::unordered_set<HWND>* refitted) {
           if (seen && !seen->insert(hwnd).second) {
             return TRUE;
           }
-          LOG_INFO(
-              "Remote display guard: refitting maximized window "
-              "rect=({},{},{},{}) work=({},{},{},{})",
-              rect.left, rect.top, rect.right, rect.bottom,
-              monitor.rcWork.left, monitor.rcWork.top,
-              monitor.rcWork.right, monitor.rcWork.bottom);
           ShowWindowAsync(hwnd, SW_RESTORE);
           Sleep(60);
           ShowWindowAsync(hwnd, SW_MAXIMIZE);
