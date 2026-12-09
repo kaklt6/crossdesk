@@ -427,17 +427,50 @@ int RunWindowsRemoteDisplayGuard(int argc, char** argv) {
   int applied_hz = 0;
   for (int attempt = 0; attempt < 5; ++attempt) {
     DisplayLayoutSnapshot settled_hz;
-    if (settled_hz.Read() && !settled_hz.paths.empty()) {
-      const auto& active_path = settled_hz.paths.front();
+    if (settled_hz.Read() && settled_hz.paths.size() == 1) {
+      auto& active_path = settled_hz.paths.front();
       DISPLAYCONFIG_SOURCE_DEVICE_NAME settled_source{};
       settled_source.header = {DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME,
                                sizeof(settled_source),
                                active_path.sourceInfo.adapterId,
                                active_path.sourceInfo.id};
+      int current_hz = 0;
+      int best_hz = 0;
       if (DisplayConfigGetDeviceInfo(&settled_source.header) == ERROR_SUCCESS &&
-          ApplyBestRefreshRateForResolution(
+          QueryBestRefreshRateForResolution(
               settled_source.viewGdiDeviceName, static_cast<int>(source.width),
-              static_cast<int>(source.height), 120, &applied_hz)) {
+              static_cast<int>(source.height), 120, &current_hz, &best_hz)) {
+        applied_hz = current_hz;
+        if (best_hz > current_hz) {
+          // Update refresh rate atomically through SetDisplayConfig so Windows
+          // keeps the isolated single-display topology intact (calling
+          // ChangeDisplaySettingsExW would reload persisted multi-display state
+          // and wake the physical monitor).
+          active_path.targetInfo.refreshRate.Numerator =
+              static_cast<UINT32>(best_hz);
+          active_path.targetInfo.refreshRate.Denominator = 1;
+          const UINT32 target_idx = active_path.targetInfo.modeInfoIdx;
+          if (target_idx < settled_hz.modes.size() &&
+              settled_hz.modes[target_idx].infoType ==
+                  DISPLAYCONFIG_MODE_INFO_TYPE_TARGET) {
+            auto& sig = settled_hz.modes[target_idx]
+                            .targetMode.targetVideoSignalInfo;
+            sig.vSyncFreq.Numerator = static_cast<UINT32>(best_hz);
+            sig.vSyncFreq.Denominator = 1;
+          } else {
+            active_path.targetInfo.modeInfoIdx =
+                DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
+          }
+          if (SetDisplayConfig(
+                  static_cast<UINT32>(settled_hz.paths.size()),
+                  settled_hz.paths.data(),
+                  static_cast<UINT32>(settled_hz.modes.size()),
+                  settled_hz.modes.data(),
+                  SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG |
+                      SDC_ALLOW_CHANGES) == ERROR_SUCCESS) {
+            applied_hz = best_hz;
+          }
+        }
         break;
       }
     }

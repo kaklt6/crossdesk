@@ -132,16 +132,17 @@ inline bool EnsureParsecVddCustomMode(int width, int height, int hz = 120) {
   HKEY root = nullptr;
   if (RegCreateKeyExW(HKEY_LOCAL_MACHINE,
                       parsec_vdd_detail::kParsecVddRegistryRoot, 0, nullptr, 0,
-                      KEY_READ | KEY_SET_VALUE | KEY_WOW64_64KEY, nullptr,
-                      &root, nullptr) != ERROR_SUCCESS) {
+                      KEY_READ | KEY_SET_VALUE | DELETE | KEY_WOW64_64KEY,
+                      nullptr, &root, nullptr) != ERROR_SUCCESS) {
     return false;
   }
   parsec_vdd_detail::WriteModeSlotIfMissingOrCustom(root, L"0", width, height,
                                                     hz, true);
   parsec_vdd_detail::WriteModeSlotIfMissingOrCustom(root, L"1", 2388, 1668, 120,
                                                     false);
-  parsec_vdd_detail::WriteModeSlotIfMissingOrCustom(root, L"2", width, height,
-                                                    60, false);
+  // Remove any stale 60 Hz duplicate slot so SetDisplayConfig naturally picks
+  // the 120 Hz mode for width x height without needing a mode-change call.
+  RegDeleteTreeW(root, L"2");
   RegCloseKey(root);
   return true;
 }
@@ -225,10 +226,11 @@ inline bool ParsecVddIoControl(HANDLE vdd, DWORD code, const void* data,
   return ok;
 }
 
-inline bool ApplyBestRefreshRateForResolution(const std::wstring& device_name,
+inline bool QueryBestRefreshRateForResolution(const std::wstring& device_name,
                                               int width, int height,
-                                              int max_hz = 120,
-                                              int* applied_hz = nullptr) {
+                                              int max_hz,
+                                              int* current_hz = nullptr,
+                                              int* best_hz = nullptr) {
   if (device_name.empty()) {
     return false;
   }
@@ -238,9 +240,11 @@ inline bool ApplyBestRefreshRateForResolution(const std::wstring& device_name,
                             &current)) {
     return false;
   }
+  if (current_hz) {
+    *current_hz = static_cast<int>(current.dmDisplayFrequency);
+  }
 
-  DEVMODEW best{};
-  bool found = false;
+  DWORD highest = 0;
   for (DWORD index = 0; index < 4096; ++index) {
     DEVMODEW mode{};
     mode.dmSize = sizeof(mode);
@@ -257,39 +261,18 @@ inline bool ApplyBestRefreshRateForResolution(const std::wstring& device_name,
     if (max_hz > 0 && static_cast<int>(mode.dmDisplayFrequency) > max_hz) {
       continue;
     }
-    if (!found || mode.dmDisplayFrequency > best.dmDisplayFrequency) {
-      best = mode;
-      found = true;
+    if (mode.dmDisplayFrequency > highest) {
+      highest = mode.dmDisplayFrequency;
     }
   }
-  if (!found) {
-    if (applied_hz) {
-      *applied_hz = static_cast<int>(current.dmDisplayFrequency);
+  if (highest == 0) {
+    if (best_hz) {
+      *best_hz = static_cast<int>(current.dmDisplayFrequency);
     }
     return false;
   }
-
-  if (best.dmDisplayFrequency == current.dmDisplayFrequency) {
-    if (applied_hz) {
-      *applied_hz = static_cast<int>(current.dmDisplayFrequency);
-    }
-    return true;
-  }
-
-  best.dmPosition = current.dmPosition;
-  best.dmDisplayOrientation = current.dmDisplayOrientation;
-  best.dmDisplayFixedOutput = current.dmDisplayFixedOutput;
-  best.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT | DM_BITSPERPEL |
-                  DM_DISPLAYFLAGS | DM_DISPLAYFREQUENCY |
-                  (current.dmFields & (DM_POSITION | DM_DISPLAYORIENTATION |
-                                       DM_DISPLAYFIXEDOUTPUT));
-  const LONG res =
-      ChangeDisplaySettingsExW(device_name.c_str(), &best, nullptr, 0, nullptr);
-  if (res != DISP_CHANGE_SUCCESSFUL) {
-    return false;
-  }
-  if (applied_hz) {
-    *applied_hz = static_cast<int>(best.dmDisplayFrequency);
+  if (best_hz) {
+    *best_hz = static_cast<int>(highest);
   }
   return true;
 }
